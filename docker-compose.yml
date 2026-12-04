@@ -59,7 +59,9 @@ services:
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
       AIRFLOW__WEBSERVER__EXPOSE_CONFIG: 'true'
       PYTHONPATH: /opt/airflow/packages
-      _PIP_ADDITIONAL_REQUIREMENTS: "pillow numpy"
+      KMA_SERVICE_KEY: ${KMA_SERVICE_KEY:-}
+      TOUR_API_KEY: ${TOUR_API_KEY:-}
+      _PIP_ADDITIONAL_REQUIREMENTS: "pillow numpy h5py"
     ports:
       - "8080:8080"
     volumes:
@@ -79,7 +81,9 @@ services:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
       PYTHONPATH: /opt/airflow/packages
-      _PIP_ADDITIONAL_REQUIREMENTS: "pillow numpy"
+      KMA_SERVICE_KEY: ${KMA_SERVICE_KEY:-}
+      TOUR_API_KEY: ${TOUR_API_KEY:-}
+      _PIP_ADDITIONAL_REQUIREMENTS: "pillow numpy h5py"
     volumes:
       - ./local_storage:/data:rw
       - ./airflow/dags:/opt/airflow/dags:ro
