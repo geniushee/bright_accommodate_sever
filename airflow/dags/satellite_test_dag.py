@@ -27,7 +27,7 @@ except ImportError:
     from satellite.collector import generate_mock_frame, publish_frame
     from satellite.processor import KO_BOUNDS
 
-DEFAULT_DATA_ROOT = os.getenv("DATA_ROOT", "/data")
+DEFAULT_STAGING_DIR = os.getenv("STAGING_DIR", "/tmp/starlight_staging")
 
 
 def _resolve_obs_time(context: dict) -> datetime:
@@ -56,9 +56,8 @@ def generate_frame_task(**context) -> dict:
 
     img, _ = generate_mock_frame(observed_at=obs_time, area="ko")
 
-    # Save to staging area in raw storage
-    data_root = os.getenv("DATA_ROOT", DEFAULT_DATA_ROOT)
-    staging_dir = Path(data_root) / "raw" / "staging"
+    # Save to temporary staging area
+    staging_dir = Path(os.getenv("STAGING_DIR", DEFAULT_STAGING_DIR))
     staging_dir.mkdir(parents=True, exist_ok=True)
     staging_file = staging_dir / f"mock_stage_{obs_time.strftime('%Y%m%d%H%M')}.png"
 
@@ -90,8 +89,7 @@ def publish_frame_task(**context) -> dict:
     img = Image.open(staging_path)
     obs_time = parse_utc_iso(obs_iso)
 
-    data_root = os.getenv("DATA_ROOT", DEFAULT_DATA_ROOT)
-    storage = SatelliteStorage(data_root=data_root, url_prefix="/storage")
+    storage = SatelliteStorage.from_env()
 
     print(f"[Satellite Test DAG] Phase 2: Publishing to public/test/satellite for {obs_iso}")
     publish_result = publish_frame(

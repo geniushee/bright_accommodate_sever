@@ -6,8 +6,18 @@ so FastAPI works seamlessly even when /data/public is mounted read-only (:ro).
 
 import json
 import math
+import sys
+import time
 from pathlib import Path
 from typing import Any
+
+try:
+    from settings import get_stays_object_key
+except ImportError:
+    _packages_dir = str(Path(__file__).resolve().parent.parent)
+    if _packages_dir not in sys.path:
+        sys.path.insert(0, _packages_dir)
+    from settings import get_stays_object_key
 
 REGION_CENTROIDS: dict[str, tuple[float, float, str]] = {
     "32_1": (37.7519, 128.8760, "강릉시"),
@@ -49,6 +59,31 @@ def load_stays_cached(stays_json_path: Path) -> list[dict[str, Any]]:
     data = json.loads(stays_json_path.read_text(encoding="utf-8"))
     _CACHE[key] = (mtime, data)
     return data
+
+
+_BACKEND_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+
+def load_stays_from_backend(
+    backend: Any,
+    key: str | None = None,
+    ttl_seconds: float = 60.0,
+) -> list[dict[str, Any]]:
+    """Load stays JSON from a StorageBackend with TTL caching (or mtime cache for local)."""
+    resolved_key = key or get_stays_object_key()
+    if getattr(backend, "backend_name", None) == "local" and hasattr(backend, "public_root"):
+        return load_stays_cached(Path(backend.public_root) / resolved_key)
+
+    cache_key = f"{getattr(backend, 'backend_name', 'unknown')}:{resolved_key}"
+    now = time.monotonic()
+    cached = _BACKEND_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < ttl_seconds:
+        return cached[1]
+
+    data = backend.get_json("public", resolved_key)
+    stays = data if isinstance(data, list) else []
+    _BACKEND_CACHE[cache_key] = (now, stays)
+    return stays
 
 
 def calculate_distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

@@ -25,7 +25,7 @@ except ImportError:
     from satellite.collector import fetch_kma_frame, publish_frame
     from satellite.processor import KO_BOUNDS
 
-DEFAULT_DATA_ROOT = os.getenv("DATA_ROOT", "/data")
+DEFAULT_STAGING_DIR = os.getenv("STAGING_DIR", "/tmp/starlight_staging")
 
 
 def fetch_frame_task(**context) -> dict:
@@ -42,8 +42,7 @@ def fetch_frame_task(**context) -> dict:
         data_type="ir105",
     )
 
-    data_root = os.getenv("DATA_ROOT", DEFAULT_DATA_ROOT)
-    staging_dir = Path(data_root) / "raw" / "staging"
+    staging_dir = Path(os.getenv("STAGING_DIR", DEFAULT_STAGING_DIR))
     staging_dir.mkdir(parents=True, exist_ok=True)
     ts_str = obs_dt.strftime("%Y%m%d%H%M")
     staging_img = staging_dir / f"real_{ts_str}.png"
@@ -79,8 +78,7 @@ def publish_frame_task(**context) -> dict:
         raw_bytes = f.read()
 
     obs_time = parse_utc_iso(obs_iso)
-    data_root = os.getenv("DATA_ROOT", DEFAULT_DATA_ROOT)
-    storage = SatelliteStorage(data_root=data_root, url_prefix="/storage")
+    storage = SatelliteStorage.from_env()
 
     print(f"[Satellite Collector DAG] Phase 2: Publishing to public/satellite for {obs_iso}")
     publish_result = publish_frame(

@@ -3,17 +3,76 @@ services:
     image: postgres:15-alpine
     container_name: starlight-postgres
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-airflow}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-airflow}
-      POSTGRES_DB: ${POSTGRES_DB:-airflow}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required in .env}
     volumes:
       - postgres-db-volume:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-airflow}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER is required in .env}"]
       interval: 5s
       timeout: 5s
       retries: 5
     restart: unless-stopped
+
+  minio-volume-init:
+    image: alpine:3.21
+    container_name: starlight-minio-volume-init
+    user: "0:0"
+    volumes:
+      - minio-data-volume:/data
+    command: ["sh", "-c", "set -e; mkdir -p /data && chown -R 100:101 /data"]
+    restart: "no"
+
+  minio:
+    image: alpine/minio:RELEASE.2025-10-15T17-29-55Z
+    container_name: starlight-minio
+    depends_on:
+      minio-volume-init:
+        condition: service_completed_successfully
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required in .env}
+      MINIO_API_CORS_ALLOW_ORIGIN: ${CORS_ORIGINS:-*}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio-data-volume:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9000/minio/health/live >/dev/null 2>&1 || curl -sf http://localhost:9000/minio/health/live >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  minio-init:
+    image: amazon/aws-cli:2.27.63
+    container_name: starlight-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required in .env}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required in .env}
+      AWS_DEFAULT_REGION: ${S3_REGION:?S3_REGION is required in .env}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:?S3_ENDPOINT_URL is required in .env}
+      S3_RAW_BUCKET: ${S3_RAW_BUCKET:?S3_RAW_BUCKET is required in .env}
+      S3_PUBLIC_BUCKET: ${S3_PUBLIC_BUCKET:?S3_PUBLIC_BUCKET is required in .env}
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        set -e
+        aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api head-bucket --bucket "$${S3_RAW_BUCKET}" 2>/dev/null || \
+          aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api create-bucket --bucket "$${S3_RAW_BUCKET}"
+        aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api head-bucket --bucket "$${S3_PUBLIC_BUCKET}" 2>/dev/null || \
+          aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api create-bucket --bucket "$${S3_PUBLIC_BUCKET}"
+        aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api delete-bucket-policy --bucket "$${S3_RAW_BUCKET}"
+        POLICY="{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":[\"*\"]},\"Action\":[\"s3:GetObject\"],\"Resource\":[\"arn:aws:s3:::$${S3_PUBLIC_BUCKET}/*\"]}]}"
+        aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api put-bucket-policy --bucket "$${S3_PUBLIC_BUCKET}" --policy "$${POLICY}"
+    restart: "no"
 
   airflow-init:
     image: apache/airflow:2.9.3-python3.11
@@ -21,73 +80,76 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    env_file:
+      - .env
     environment:
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-airflow}:${POSTGRES_PASSWORD:-airflow}@postgres:5432/${POSTGRES_DB:-airflow}
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:?POSTGRES_USER is required in .env}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required in .env}
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
       _AIRFLOW_DB_MIGRATE: 'true'
       _AIRFLOW_WWW_USER_CREATE: 'true'
-      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USERNAME:-admin}
-      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-admin}
-    volumes:
-      - ./local_storage:/data:rw
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USERNAME:?AIRFLOW_ADMIN_USERNAME is required in .env}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?AIRFLOW_ADMIN_PASSWORD is required in .env}
+      AIRFLOW_ADMIN_EMAIL: ${AIRFLOW_ADMIN_EMAIL:?AIRFLOW_ADMIN_EMAIL is required in .env}
     entrypoint: /bin/bash
     command:
       - -c
       - |
-        mkdir -p /data/raw /data/public
+        set -e
         airflow db migrate
         airflow users create \
           --role Admin \
-          --username "${AIRFLOW_ADMIN_USERNAME:-admin}" \
-          --password "${AIRFLOW_ADMIN_PASSWORD:-admin}" \
+          --username "$${_AIRFLOW_WWW_USER_USERNAME}" \
+          --password "$${_AIRFLOW_WWW_USER_PASSWORD}" \
           --firstname Admin \
           --lastname User \
-          --email admin@example.com || true
+          --email "$${AIRFLOW_ADMIN_EMAIL}" || true
     restart: "no"
 
   airflow-webserver:
     image: apache/airflow:2.9.3-python3.11
     container_name: starlight-airflow-webserver
+    command: webserver
     restart: unless-stopped
     depends_on:
       airflow-init:
         condition: service_completed_successfully
+    env_file:
+      - .env
     environment:
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-airflow}:${POSTGRES_PASSWORD:-airflow}@postgres:5432/${POSTGRES_DB:-airflow}
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:?POSTGRES_USER is required in .env}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required in .env}
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
       AIRFLOW__WEBSERVER__EXPOSE_CONFIG: 'true'
       PYTHONPATH: /opt/airflow/packages
-      KMA_SERVICE_KEY: ${KMA_SERVICE_KEY:-}
-      TOUR_API_KEY: ${TOUR_API_KEY:-}
-      _PIP_ADDITIONAL_REQUIREMENTS: "pillow numpy h5py"
+      _PIP_ADDITIONAL_REQUIREMENTS: "pillow numpy h5py boto3"
     ports:
-      - "8080:8080"
+      - "${AIRFLOW_PORT:-8080}:8080"
     volumes:
-      - ./local_storage:/data:rw
       - ./airflow/dags:/opt/airflow/dags:ro
       - ./packages:/opt/airflow/packages:ro
+      - ./scripts:/opt/airflow/scripts:ro
 
   airflow-scheduler:
     image: apache/airflow:2.9.3-python3.11
     container_name: starlight-airflow-scheduler
+    command: scheduler
     restart: unless-stopped
     depends_on:
       airflow-init:
         condition: service_completed_successfully
+    env_file:
+      - .env
     environment:
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-airflow}:${POSTGRES_PASSWORD:-airflow}@postgres:5432/${POSTGRES_DB:-airflow}
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:?POSTGRES_USER is required in .env}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required in .env}
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
       PYTHONPATH: /opt/airflow/packages
-      KMA_SERVICE_KEY: ${KMA_SERVICE_KEY:-}
-      TOUR_API_KEY: ${TOUR_API_KEY:-}
-      _PIP_ADDITIONAL_REQUIREMENTS: "pillow numpy h5py"
+      _PIP_ADDITIONAL_REQUIREMENTS: "pillow numpy h5py boto3"
     volumes:
-      - ./local_storage:/data:rw
       - ./airflow/dags:/opt/airflow/dags:ro
       - ./packages:/opt/airflow/packages:ro
+      - ./scripts:/opt/airflow/scripts:ro
 
   fastapi:
     build:
@@ -96,12 +158,10 @@ services:
     container_name: starlight-satellite-api
     restart: unless-stopped
     ports:
-      - "8000:8000"
-    environment:
-      STATIC_DIR: /data/public
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000,*}
-    volumes:
-      - ./local_storage/public:/data/public:ro
+      - "${FASTAPI_PORT:-8000}:8000"
+    env_file:
+      - .env
 
 volumes:
   postgres-db-volume:
+  minio-data-volume:

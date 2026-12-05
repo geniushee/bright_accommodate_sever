@@ -1,7 +1,8 @@
 """
 Airflow DAG: Clean Stays Collector DAG (stays_collector_dag)
-- Synchronizes Bortle <= 5 accommodations from TourAPI (KorService2) using asia2025.png raster
-- Publishes atomically to /data/public/stays/bortle5_stays_100.json
+- Synchronizes Bortle <= 5 accommodations from TourAPI (KorService2) using
+  light pollution raster stored in raw object storage (world{year}.png)
+- Publishes to public storage (stays/bortle5_stays_100.json) via StorageBackend
 """
 
 import os
@@ -11,19 +12,33 @@ from airflow.operators.python import PythonOperator
 
 try:
     from stays.collector import collect_and_publish_stays
+    from storage import get_storage_backend
 except ImportError:
     import sys
+
     sys.path.insert(0, "/opt/airflow/packages")
     sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "packages")))
     from stays.collector import collect_and_publish_stays
+    from storage import get_storage_backend
 
-DEFAULT_DATA_ROOT = os.getenv("DATA_ROOT", "/data")
 
+def sync_stays_task(**context) -> dict:
+    dag_run = context.get("dag_run")
+    conf = (dag_run.conf or {}) if dag_run else {}
 
-def sync_stays_task(**_context) -> dict:
     service_key = os.getenv("TOUR_API_KEY", "")
-    data_root = os.getenv("DATA_ROOT", DEFAULT_DATA_ROOT)
-    return collect_and_publish_stays(service_key=service_key, data_root=data_root, target_limit=100)
+    year = int(conf.get("year", 2025))
+    target_limit = int(conf.get("target_limit", 100))
+    raw_key = conf.get("raw_key") or None
+
+    backend = get_storage_backend()
+    return collect_and_publish_stays(
+        service_key=service_key,
+        target_limit=target_limit,
+        year=year,
+        raw_key=raw_key,
+        backend=backend,
+    )
 
 
 default_args = {

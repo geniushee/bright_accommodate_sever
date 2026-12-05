@@ -3,9 +3,4 @@ __pycache__/
 *$py.class
 .pytest_cache/
 .env
-
-# Storage files (keep directory structure tracked via .gitkeep)
-local_storage/raw/*
-!local_storage/raw/.gitkeep
-local_storage/public/*
-!local_storage/public/.gitkeep
+local_storage/

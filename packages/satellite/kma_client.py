@@ -6,9 +6,27 @@ Raises RuntimeError on errors.
 
 import re
 import json
+import sys
 import urllib.request
 import urllib.parse
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
+
+try:
+    from settings import (
+        get_http_user_agent,
+        get_kma_api_endpoint,
+        get_kma_repo_base_url,
+    )
+except ImportError:
+    _packages_dir = str(Path(__file__).resolve().parent.parent)
+    if _packages_dir not in sys.path:
+        sys.path.insert(0, _packages_dir)
+    from settings import (
+        get_http_user_agent,
+        get_kma_api_endpoint,
+        get_kma_repo_base_url,
+    )
 
 
 def extract_url_and_time(item_dict: dict) -> tuple[str, str]:
@@ -59,12 +77,15 @@ def fetch_direct_from_kma_repository(
     current_slot = now.replace(minute=base_minute, second=0, microsecond=0)
     area_code = area.upper()
 
+    repo_base = get_kma_repo_base_url()
+    user_agent = get_http_user_agent()
+
     for offset_slots in range(0, 12):
         slot = current_slot - timedelta(minutes=offset_slots * 10)
         ts = slot.strftime("%Y%m%d%H%M")
-        url = f"https://www.weather.go.kr/w/repositary/image/sat/gk2a/{area_code}/gk2a_ami_le1b_{data_type}_{area.lower()}020lc_{ts}.png"
+        url = f"{repo_base}/{area_code}/gk2a_ami_le1b_{data_type}_{area.lower()}020lc_{ts}.png"
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (StarlightStay/1.0)"})
+            req = urllib.request.Request(url, headers={"User-Agent": user_agent})
             with urllib.request.urlopen(req, timeout=4) as r:
                 data = r.read()
                 if len(data) > 100000:
@@ -88,7 +109,8 @@ def fetch_gk2a_image_data(
         # Fallback to direct repo if no key provided
         return fetch_direct_from_kma_repository(area, data_type)
 
-    endpoint = "http://apis.data.go.kr/1360000/SatlitImgInfoService/getInsightSatlit"
+    endpoint = get_kma_api_endpoint()
+    user_agent = get_http_user_agent()
     now_utc = datetime.now(timezone.utc)
     time_str = now_utc.strftime("%Y%m%d")
 
@@ -107,7 +129,7 @@ def fetch_gk2a_image_data(
     img_url = ""
 
     try:
-        req = urllib.request.Request(req_url, headers={"User-Agent": "StarlightStay-Batch/1.0"})
+        req = urllib.request.Request(req_url, headers={"User-Agent": user_agent})
         with urllib.request.urlopen(req, timeout=8) as resp:
             resp_data = resp.read()
 
@@ -130,7 +152,7 @@ def fetch_gk2a_image_data(
     if not img_url:
         return fetch_direct_from_kma_repository(area, data_type)
 
-    req = urllib.request.Request(img_url, headers={"User-Agent": "StarlightStay-Batch/1.0"})
+    req = urllib.request.Request(img_url, headers={"User-Agent": user_agent})
     with urllib.request.urlopen(req, timeout=15) as resp:
         data = resp.read()
 

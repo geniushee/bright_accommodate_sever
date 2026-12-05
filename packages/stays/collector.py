@@ -1,15 +1,78 @@
 """
 TourAPI (KorService2) accommodation collector & Bortle <= 5 raster filter.
-Follows SatelliteStorage's atomic write pattern (.tmp.{pid} -> os.replace).
+Reads world light pollution PNG from raw storage (MinIO / Cloudflare R2 / local)
+and publishes refined JSON to public storage via packages.storage.StorageBackend.
 """
 
-import os
+from __future__ import annotations
+
+import io
 import json
+import sys
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
-import urllib.request
-import urllib.parse
 from PIL import Image
+
+try:
+    from settings import (
+        get_http_user_agent,
+        get_stays_object_key,
+        get_tour_api_base_url,
+    )
+    from storage import (
+        CACHE_CONTROL_MUTABLE,
+        LocalStorageBackend,
+        StorageBackend,
+        get_storage_backend,
+    )
+except ImportError:
+    _packages_dir = str(Path(__file__).resolve().parent.parent)
+    if _packages_dir not in sys.path:
+        sys.path.insert(0, _packages_dir)
+    from settings import (
+        get_http_user_agent,
+        get_stays_object_key,
+        get_tour_api_base_url,
+    )
+    from storage import (
+        CACHE_CONTROL_MUTABLE,
+        LocalStorageBackend,
+        StorageBackend,
+        get_storage_backend,
+    )
+
+# Canonical David Lorenz Light Pollution Atlas RGB -> ordered brightness level (0..15)
+LORENZ_RGB_LEVEL: dict[tuple[int, int, int], int] = {
+    (0, 0, 0): 0,
+    (34, 34, 34): 1,
+    (66, 66, 66): 2,
+    (20, 47, 114): 3,
+    (33, 84, 216): 4,
+    (15, 87, 20): 5,
+    (31, 161, 42): 6,
+    (110, 100, 30): 7,
+    (184, 166, 37): 8,
+    (191, 100, 30): 9,
+    (253, 150, 80): 10,
+    (251, 90, 73): 11,
+    (251, 153, 138): 12,
+    (160, 160, 160): 13,
+    (242, 242, 242): 14,
+    (255, 255, 255): 15,
+}
+
+
+def rgb_to_lp_level(rgb: tuple[int, int, int]) -> int:
+    """Map an RGB pixel from a Lorenz light pollution PNG to ordered level 0..15."""
+    if rgb in LORENZ_RGB_LEVEL:
+        return LORENZ_RGB_LEVEL[rgb]
+    nearest = min(
+        LORENZ_RGB_LEVEL.keys(),
+        key=lambda c: (c[0] - rgb[0]) ** 2 + (c[1] - rgb[1]) ** 2 + (c[2] - rgb[2]) ** 2,
+    )
+    return LORENZ_RGB_LEVEL[nearest]
 
 
 def _value_to_bortle(val: int) -> tuple[int, str]:
@@ -56,7 +119,7 @@ def _classify_region_tag(addr: str) -> str:
 
 def _fetch_tour_json(endpoint: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     url = f"{endpoint}?{urllib.parse.urlencode(params)}"
-    req = urllib.request.Request(url, headers={"User-Agent": "StarlightStay-Batch/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": get_http_user_agent()})
     with urllib.request.urlopen(req, timeout=10) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     items = data.get("response", {}).get("body", {}).get("items", "")
@@ -68,29 +131,84 @@ def _fetch_tour_json(endpoint: str, params: dict[str, Any]) -> list[dict[str, An
     return []
 
 
+def _load_raster_lookup(
+    store: StorageBackend,
+    year: int = 2025,
+    raw_key: str | None = None,
+) -> tuple[Any, str]:
+    """
+    Load light pollution raster from raw storage (prefers world{year}.png,
+    falls back to asia{year}.png) and return a (lat, lon) -> lp_level lookup function.
+    """
+    candidate_keys = [raw_key] if raw_key else [
+        f"light_pollution/world{year}.png",
+        f"light_pollution/asia{year}.png",
+    ]
+    raw_bytes = None
+    used_key = ""
+    for key in candidate_keys:
+        if not key:
+            continue
+        data = store.get_bytes("raw", key)
+        if data is not None:
+            raw_bytes = data
+            used_key = key
+            break
+
+    if raw_bytes is None:
+        raise FileNotFoundError(
+            f"Light pollution raster not found in raw storage (tried: {candidate_keys})"
+        )
+
+    Image.MAX_IMAGE_PIXELS = None
+    lp_img = Image.open(io.BytesIO(raw_bytes))
+    is_world = "world" in used_key.lower() or lp_img.width >= 36000
+    lon_min = -180.0 if is_world else 60.0
+    lat_max = 75.0
+    ppd = (lp_img.width / 360.0) if is_world else 120.0
+
+    palette = lp_img.getpalette() if lp_img.mode == "P" else None
+    palette_levels: list[int] | None = None
+    if palette:
+        palette_levels = [
+            rgb_to_lp_level((palette[i], palette[i + 1], palette[i + 2]))
+            for i in range(0, min(256 * 3, len(palette)), 3)
+        ]
+
+    def get_lp_value(lat: float, lon: float) -> int:
+        x = max(0, min(int(round((lon - lon_min) * ppd)), lp_img.width - 1))
+        y = max(0, min(int(round((lat_max - lat) * ppd)), lp_img.height - 1))
+        pixel = lp_img.getpixel((x, y))
+        if palette_levels is not None and isinstance(pixel, int):
+            return palette_levels[pixel] if pixel < len(palette_levels) else 0
+        if isinstance(pixel, tuple) and len(pixel) >= 3:
+            return rgb_to_lp_level((int(pixel[0]), int(pixel[1]), int(pixel[2])))
+        return int(pixel)
+
+    return get_lp_value, used_key
+
+
 def collect_and_publish_stays(
     service_key: str,
-    data_root: str | Path,
+    data_root: str | Path | None = None,
     target_limit: int = 100,
+    year: int = 2025,
+    raw_key: str | None = None,
+    backend: StorageBackend | None = None,
 ) -> dict[str, Any]:
     if not service_key:
         raise RuntimeError("TOUR_API_KEY is required to collect stays from KorService2.")
 
-    root = Path(data_root)
-    asia_path = root / "raw" / "light_pollution" / "asia2025.png"
-    if not asia_path.exists():
-        raise FileNotFoundError(f"Light pollution raster not found: {asia_path}")
+    if backend is not None:
+        store = backend
+    elif data_root is not None:
+        store = LocalStorageBackend(data_root=data_root, url_prefix="/storage")
+    else:
+        store = get_storage_backend()
 
-    Image.MAX_IMAGE_PIXELS = None
-    lp_img = Image.open(asia_path)
+    get_lp_value, raster_key = _load_raster_lookup(store=store, year=year, raw_key=raw_key)
 
-    def get_lp_value(lat: float, lon: float) -> int:
-        x = max(0, min(int(round((lon - 60.0) * 120.0)), lp_img.width - 1))
-        y = max(0, min(int(round((75.0 - lat) * 120.0)), lp_img.height - 1))
-        val = lp_img.getpixel((x, y))
-        return int(val) if isinstance(val, int) else int(val[0])
-
-    base_url = "https://apis.data.go.kr/B551011/KorService2"
+    base_url = get_tour_api_base_url()
     target_areas = [(32, "강원특별자치도"), (35, "경상북도"), (33, "충청북도")]
     keywords = ["캠핑", "펜션", "야영", "글램핑", "휴양림"]
 
@@ -184,12 +302,18 @@ def collect_and_publish_stays(
     )
     selected = unique_candidates[: min(target_limit, len(unique_candidates))]
 
-    out_dir = root / "public" / "stays"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = out_dir / "bortle5_stays_100.json"
-    tmp_file = out_dir / f"bortle5_stays_100.json.tmp.{os.getpid()}"
+    output_key = get_stays_object_key()
+    output_url = store.put_json(
+        scope="public",
+        key=output_key,
+        payload=selected,
+        cache_control=CACHE_CONTROL_MUTABLE,
+    )
 
-    tmp_file.write_text(json.dumps(selected, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp_file, out_file)
-
-    return {"count": len(selected), "outputPath": str(out_file)}
+    return {
+        "backend": store.backend_name,
+        "rasterKey": raster_key,
+        "count": len(selected),
+        "outputKey": output_key,
+        "outputUrl": output_url,
+    }

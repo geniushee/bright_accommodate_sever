@@ -1,16 +1,39 @@
 """
 Storage management module for satellite frames, manifests, and latest metadata.
 All times are stored and represented in UTC ISO-8601 format (YYYY-MM-DDTHH:MM:SSZ).
-Implements atomic writes via temporary files and latest pointer protection.
+Supports both local filesystem and S3-compatible object storage (MinIO / Cloudflare R2)
+via packages.storage.StorageBackend.
 """
 
+from __future__ import annotations
+
+import io
 import os
-import json
-import tempfile
+import sys
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
 from PIL import Image
+
+try:
+    from storage import (
+        CACHE_CONTROL_IMMUTABLE,
+        CACHE_CONTROL_MUTABLE,
+        LocalStorageBackend,
+        StorageBackend,
+        get_storage_backend,
+    )
+except ImportError:
+    _packages_dir = str(Path(__file__).resolve().parent.parent)
+    if _packages_dir not in sys.path:
+        sys.path.insert(0, _packages_dir)
+    from storage import (
+        CACHE_CONTROL_IMMUTABLE,
+        CACHE_CONTROL_MUTABLE,
+        LocalStorageBackend,
+        StorageBackend,
+        get_storage_backend,
+    )
 
 KO_BOUNDS = {
     "south": 28.0,
@@ -57,21 +80,41 @@ def atomic_write_file(target_path: Path, write_fn: Any) -> None:
 
 class SatelliteStorage:
     """
-    Manages local storage layout for satellite imagery:
-      raw_root: /data/raw
-      public_root: /data/public
+    Manages storage layout for satellite imagery across Local or S3 backends:
+      raw scope:    <sub_namespace>/YYYY/MM/DD/HHMM.png
+      public scope: <sub_namespace>/frames/YYYY/MM/DD/HHMM.png
+                    <sub_namespace>/manifests/YYYY/MM/DD.json
+                    <sub_namespace>/latest_meta.json
     Supports subdirectory prefix for testing: e.g. 'test/satellite' vs 'satellite'.
     """
 
-    def __init__(self, data_root: str | Path, url_prefix: str = "/storage"):
-        self.data_root = Path(data_root).resolve()
-        self.raw_root = self.data_root / "raw"
-        self.public_root = self.data_root / "public"
-        self.url_prefix = url_prefix.rstrip("/")
+    def __init__(
+        self,
+        data_root: str | Path | None = None,
+        url_prefix: str = "/storage",
+        backend: StorageBackend | None = None,
+    ):
+        if backend is not None:
+            self.backend = backend
+        elif data_root is not None:
+            self.backend = LocalStorageBackend(data_root=data_root, url_prefix=url_prefix)
+        else:
+            self.backend = get_storage_backend()
 
-        # Auto-create basic folders if needed
-        self.raw_root.mkdir(parents=True, exist_ok=True)
-        self.public_root.mkdir(parents=True, exist_ok=True)
+        self.url_prefix = url_prefix.rstrip("/")
+        if isinstance(self.backend, LocalStorageBackend):
+            self.data_root: Path | None = self.backend.data_root
+            self.raw_root: Path | None = self.backend.raw_root
+            self.public_root: Path | None = self.backend.public_root
+        else:
+            self.data_root = None
+            self.raw_root = None
+            self.public_root = None
+
+    @classmethod
+    def from_env(cls, default_data_root: str | Path | None = None) -> "SatelliteStorage":
+        backend = get_storage_backend(default_data_root=default_data_root)
+        return cls(backend=backend)
 
     def get_frame_subpath(self, observed_at: datetime) -> str:
         """
@@ -87,26 +130,31 @@ class SatelliteStorage:
         dt_utc = observed_at.astimezone(timezone.utc) if observed_at.tzinfo else observed_at.replace(tzinfo=timezone.utc)
         return f"{dt_utc.strftime('%Y/%m/%d')}.json"
 
+    def _public_ref(self, key: str) -> str:
+        if isinstance(self.backend, LocalStorageBackend):
+            return str(self.backend.public_root / key)
+        return self.backend.public_url(key)
+
     def save_raw_frame(
         self,
         raw_bytes: bytes,
         observed_at: datetime,
         sub_namespace: str = "satellite",
-    ) -> Path:
+    ) -> Path | str:
         """
         Saves raw unrefined image to raw/<sub_namespace>/YYYY/MM/DD/HHMM.png.
         """
         subpath = self.get_frame_subpath(observed_at)
-        target_path = self.raw_root / sub_namespace / subpath
-
-        def write_bytes(tmp_path: Path):
-            with open(tmp_path, "wb") as f:
-                f.write(raw_bytes)
-                f.flush()
-                os.fsync(f.fileno())
-
-        atomic_write_file(target_path, write_bytes)
-        return target_path
+        raw_key = f"{sub_namespace.strip('/')}/{subpath}"
+        stored = self.backend.put_bytes(
+            scope="raw",
+            key=raw_key,
+            data=raw_bytes,
+            content_type="image/png",
+        )
+        if isinstance(self.backend, LocalStorageBackend):
+            return Path(stored)
+        return stored
 
     def save_public_frame(
         self,
@@ -117,30 +165,35 @@ class SatelliteStorage:
         is_mock: bool = False,
     ) -> dict[str, Any]:
         """
-        1. Atomically saves processed frame image to public/<sub_namespace>/frames/YYYY/MM/DD/HHMM.png
-        2. Atomically updates day manifest at public/<sub_namespace>/manifests/YYYY/MM/DD.json
-        3. Atomically updates latest metadata at public/<sub_namespace>/latest_meta.json
+        1. Saves processed frame image to public/<sub_namespace>/frames/YYYY/MM/DD/HHMM.png
+        2. Updates day manifest at public/<sub_namespace>/manifests/YYYY/MM/DD.json
+        3. Updates latest metadata at public/<sub_namespace>/latest_meta.json
            (Guarantees latest pointer does not regress if an older frame is backfilled)
         """
         if bounds is None:
             bounds = KO_BOUNDS
 
+        ns = sub_namespace.strip("/")
         obs_iso = format_utc_iso(observed_at)
         frame_rel = self.get_frame_subpath(observed_at)
-        frame_file_path = self.public_root / sub_namespace / "frames" / frame_rel
-        url_image_path = f"{self.url_prefix}/{sub_namespace}/frames/{frame_rel}".replace("\\", "/")
+        frame_key = f"{ns}/frames/{frame_rel}"
 
-        # 1. Save PNG frame atomically
-        def write_png(tmp_path: Path):
-            img.save(tmp_path, format="PNG", optimize=True)
-
-        atomic_write_file(frame_file_path, write_png)
+        # 1. Encode PNG in memory and store with immutable cache headers
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", optimize=True)
+        url_image_path = self.backend.put_bytes(
+            scope="public",
+            key=frame_key,
+            data=buf.getvalue(),
+            content_type="image/png",
+            cache_control=CACHE_CONTROL_IMMUTABLE,
+        )
 
         # 2. Update day manifest
         manifest_rel = self.get_manifest_subpath(observed_at)
-        manifest_path = self.public_root / sub_namespace / "manifests" / manifest_rel
+        manifest_key = f"{ns}/manifests/{manifest_rel}"
         self._update_manifest(
-            manifest_path=manifest_path,
+            manifest_key=manifest_key,
             observed_at_iso=obs_iso,
             image_url_path=url_image_path,
             bounds=bounds,
@@ -148,9 +201,9 @@ class SatelliteStorage:
         )
 
         # 3. Update latest_meta.json (with monotonicity / pointer protection)
-        latest_meta_path = self.public_root / sub_namespace / "latest_meta.json"
+        latest_meta_key = f"{ns}/latest_meta.json"
         meta_result = self._update_latest_meta(
-            latest_meta_path=latest_meta_path,
+            latest_meta_key=latest_meta_key,
             observed_at_iso=obs_iso,
             image_url_path=url_image_path,
             bounds=bounds,
@@ -160,15 +213,15 @@ class SatelliteStorage:
         return {
             "observedAt": obs_iso,
             "imagePath": url_image_path,
-            "filePath": str(frame_file_path),
-            "manifestPath": str(manifest_path),
-            "latestMetaPath": str(latest_meta_path),
+            "filePath": self._public_ref(frame_key),
+            "manifestPath": self._public_ref(manifest_key),
+            "latestMetaPath": self._public_ref(latest_meta_key),
             "isLatest": meta_result.get("isLatest", True),
         }
 
     def _update_manifest(
         self,
-        manifest_path: Path,
+        manifest_key: str,
         observed_at_iso: str,
         image_url_path: str,
         bounds: dict,
@@ -178,16 +231,14 @@ class SatelliteStorage:
         Updates day manifest, ensuring deduplication by observedAt and ascending sort.
         """
         frames: list[dict[str, Any]] = []
-        if manifest_path.exists():
-            try:
-                with open(manifest_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    if isinstance(data, dict) and "frames" in data:
-                        frames = data["frames"]
-                    elif isinstance(data, list):
-                        frames = data
-            except Exception:
-                frames = []
+        try:
+            data = self.backend.get_json("public", manifest_key)
+            if isinstance(data, dict) and "frames" in data:
+                frames = data["frames"]
+            elif isinstance(data, list):
+                frames = data
+        except Exception:
+            frames = []
 
         # Deduplicate by observedAt: replace if existing, otherwise append
         frame_map = {item["observedAt"]: item for item in frames if "observedAt" in item}
@@ -209,17 +260,16 @@ class SatelliteStorage:
             "frames": sorted_frames,
         }
 
-        def write_manifest(tmp_path: Path):
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(manifest_data, f, ensure_ascii=False, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
-
-        atomic_write_file(manifest_path, write_manifest)
+        self.backend.put_json(
+            scope="public",
+            key=manifest_key,
+            payload=manifest_data,
+            cache_control=CACHE_CONTROL_MUTABLE,
+        )
 
     def _update_latest_meta(
         self,
-        latest_meta_path: Path,
+        latest_meta_key: str,
         observed_at_iso: str,
         image_url_path: str,
         bounds: dict,
@@ -232,12 +282,10 @@ class SatelliteStorage:
         new_obs_dt = parse_utc_iso(observed_at_iso)
         current_meta = None
 
-        if latest_meta_path.exists():
-            try:
-                with open(latest_meta_path, "r", encoding="utf-8") as f:
-                    current_meta = json.load(f)
-            except Exception:
-                current_meta = None
+        try:
+            current_meta = self.backend.get_json("public", latest_meta_key)
+        except Exception:
+            current_meta = None
 
         if current_meta and "observedAt" in current_meta:
             try:
@@ -256,11 +304,10 @@ class SatelliteStorage:
             "updatedAt": format_utc_iso(datetime.now(timezone.utc)),
         }
 
-        def write_latest(tmp_path: Path):
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(new_meta, f, ensure_ascii=False, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
-
-        atomic_write_file(latest_meta_path, write_latest)
+        self.backend.put_json(
+            scope="public",
+            key=latest_meta_key,
+            payload=new_meta,
+            cache_control=CACHE_CONTROL_MUTABLE,
+        )
         return {"isLatest": True, "meta": new_meta}
