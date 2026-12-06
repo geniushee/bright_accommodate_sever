@@ -8,6 +8,7 @@ Raises RuntimeError on unrecoverable errors.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sys
 import urllib.parse
@@ -15,6 +16,8 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
+
+logger = logging.getLogger(__name__)
 
 try:
     from settings import (
@@ -37,6 +40,20 @@ except ImportError:
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 KST = timezone(timedelta(hours=9))
 _URL_RE = re.compile(r"https?://[^\s,'\"\[\]]+\.png(?:\?[^\s,'\"\[\]]*)?", re.IGNORECASE)
+# Direct KMA repository serves high-res '.srv.png' and thumbnail '.thn.png';
+# bare '.png' frequently returns an HTML 404 page with HTTP 200.
+_REPO_SUFFIX_CANDIDATES: tuple[str, ...] = (".srv.png", ".png", ".thn.png")
+
+
+def _mask_service_key(url: str) -> str:
+    """Mask serviceKey query value before writing URLs to logs."""
+    return re.sub(r"(serviceKey=)[^&]+", r"\1***", url)
+
+
+def _preview_non_png(data: bytes) -> str:
+    """Return a short single-line preview of an unexpected non-PNG response body."""
+    snippet = data[:120].decode("utf-8", errors="replace").replace("\r", " ").replace("\n", " ").strip()
+    return f"len={len(data)}B, head={snippet!r}"
 
 
 def round_down_10min(dt: datetime | None = None) -> datetime:
@@ -212,6 +229,7 @@ def build_kma_repository_url(
     area: str = "ea",
     data_type: str = "ir105",
     repo_base_url: str | None = None,
+    suffix: str = ".png",
 ) -> str:
     """Construct the direct KMA repository URL for a 10-minute GK2A PNG frame."""
     repo_base = (repo_base_url or get_kma_repo_base_url()).rstrip("/")
@@ -219,7 +237,8 @@ def build_kma_repository_url(
     ts = slot.strftime("%Y%m%d%H%M")
     area_lower = area.lower()
     area_upper = area.upper()
-    return f"{repo_base}/{area_upper}/gk2a_ami_le1b_{data_type.lower()}_{area_lower}020lc_{ts}.png"
+    norm_suffix = suffix if suffix.startswith(".") else f".{suffix}"
+    return f"{repo_base}/{area_upper}/gk2a_ami_le1b_{data_type.lower()}_{area_lower}020lc_{ts}{norm_suffix}"
 
 
 def fetch_direct_from_kma_repository(
@@ -233,33 +252,49 @@ def fetch_direct_from_kma_repository(
 ) -> tuple[bytes, datetime, str]:
     """
     Download a 10-minute GK2A PNG directly from KMA's public repository.
-    Walks backward in 10-minute increments up to `max_fallback_slots` if the
-    requested slot is not yet published.
+    Tries `.srv.png` -> `.png` -> `.thn.png` for each 10-minute slot, walking
+    backward up to `max_fallback_slots` if the requested slot is not yet published.
     """
     current_slot = round_down_10min(target_time)
     user_agent = get_http_user_agent()
     headers = {"User-Agent": user_agent}
     fetcher = bytes_fetcher or _default_bytes_fetcher
     attempts = max(1, int(max_fallback_slots))
+    diagnostics: list[str] = []
 
     for offset_slots in range(0, attempts):
         slot = current_slot - timedelta(minutes=offset_slots * 10)
-        url = build_kma_repository_url(
-            slot_utc=slot,
-            area=area,
-            data_type=data_type,
-            repo_base_url=repo_base_url,
-        )
-        try:
-            data = fetcher(url, headers, timeout)
-            if _is_valid_png(data, min_bytes=10000):
-                return data, slot, url
-        except Exception:
-            continue
+        for suffix in _REPO_SUFFIX_CANDIDATES:
+            url = build_kma_repository_url(
+                slot_utc=slot,
+                area=area,
+                data_type=data_type,
+                repo_base_url=repo_base_url,
+                suffix=suffix,
+            )
+            try:
+                data = fetcher(url, headers, timeout)
+                if _is_valid_png(data, min_bytes=10000):
+                    logger.info(
+                        "[KMA Direct Repo] Downloaded valid PNG: slot=%sZ, suffix=%s, size=%dB, url=%s",
+                        slot.strftime("%Y%m%d%H%M"),
+                        suffix,
+                        len(data),
+                        url,
+                    )
+                    return data, slot, url
+                reason = f"{suffix}: non-PNG ({_preview_non_png(data)})"
+                diagnostics.append(f"{slot.strftime('%H%M')}Z {reason}")
+                logger.warning("[KMA Direct Repo] Invalid PNG response for %s -> %s", url, reason)
+            except Exception as exc:
+                reason = f"{suffix}: {type(exc).__name__}({exc})"
+                diagnostics.append(f"{slot.strftime('%H%M')}Z {reason}")
+                logger.warning("[KMA Direct Repo] Request failed for %s -> %s", url, reason)
 
+    diag_tail = "; ".join(diagnostics[-6:]) if diagnostics else "no attempts recorded"
     raise RuntimeError(
         f"천리안 2A호 위성 영상({area}/{data_type}, 기준={current_slot.strftime('%Y%m%d%H%M')}Z)을 "
-        "다운로드할 수 없습니다."
+        f"다운로드할 수 없습니다. [DirectRepo: {diag_tail}]"
     )
 
 
@@ -290,6 +325,11 @@ def fetch_gk2a_image_data(
     fetcher = bytes_fetcher or _default_bytes_fetcher
 
     if not resolved_key:
+        logger.info(
+            "[KMA Client] KMA_SERVICE_KEY not set; using direct repository (target=%s, fallback_slots=%d)",
+            target_slot.strftime("%Y%m%d%H%M%Z") if target_slot else "latest",
+            fallback_slots,
+        )
         return fetch_direct_from_kma_repository(
             area=area,
             data_type=data_type,
@@ -323,6 +363,9 @@ def fetch_gk2a_image_data(
         try:
             resp_data = fetcher(req_url, headers, min(timeout, 10))
             payload = json.loads(resp_data.decode("utf-8"))
+            header = payload.get("response", {}).get("header", {})
+            result_code = header.get("resultCode")
+            result_msg = header.get("resultMsg")
             items = (
                 payload.get("response", {})
                 .get("body", {})
@@ -331,10 +374,27 @@ def fetch_gk2a_image_data(
             )
             if isinstance(items, dict):
                 items = [items]
+            extracted_count = 0
             for item in items:
                 if isinstance(item, dict):
-                    all_urls.extend(extract_candidate_urls(item))
-        except Exception:
+                    urls = extract_candidate_urls(item)
+                    extracted_count += len(urls)
+                    all_urls.extend(urls)
+            logger.info(
+                "[KMA OpenAPI] date=%s, resultCode=%s, resultMsg=%s, extractedUrls=%d",
+                time_str,
+                result_code,
+                result_msg,
+                extracted_count,
+            )
+        except Exception as exc:
+            logger.warning(
+                "[KMA OpenAPI] Query failed (date=%s, url=%s): %s(%s)",
+                time_str,
+                _mask_service_key(req_url),
+                type(exc).__name__,
+                exc,
+            )
             continue
 
     img_url, parsed_obs = select_target_url(
@@ -348,9 +408,36 @@ def fetch_gk2a_image_data(
             data = fetcher(img_url, headers, timeout)
             if _is_valid_png(data):
                 obs_dt = parsed_obs or parse_timestamp_from_url(img_url) or round_down_10min(target_slot)
+                logger.info(
+                    "[KMA OpenAPI] Downloaded valid PNG: obs=%sZ, size=%dB, url=%s",
+                    obs_dt.strftime("%Y%m%d%H%M"),
+                    len(data),
+                    img_url,
+                )
                 return data, obs_dt, img_url
-        except Exception:
-            pass
+            logger.warning(
+                "[KMA OpenAPI] Selected URL returned non-PNG (%s): url=%s; falling back to direct repo",
+                _preview_non_png(data),
+                img_url,
+            )
+        except Exception as exc:
+            logger.warning(
+                "[KMA OpenAPI] Failed to download selected URL (%s): %s(%s); falling back to direct repo",
+                img_url,
+                type(exc).__name__,
+                exc,
+            )
+    else:
+        parsed_times = [t for t in (parse_timestamp_from_url(u) for u in all_urls) if t is not None]
+        latest_avail = max(parsed_times).strftime("%Y%m%d%H%MZ") if parsed_times else "none"
+        logger.warning(
+            "[KMA OpenAPI] No matching URL for target=%s (allow_fallback=%s, total_urls=%d, latest_available=%s); "
+            "falling back to direct repo",
+            target_slot.strftime("%Y%m%d%H%MZ") if target_slot else "latest",
+            effective_fallback,
+            len(all_urls),
+            latest_avail,
+        )
 
     return fetch_direct_from_kma_repository(
         area=area,

@@ -1,6 +1,7 @@
 """
 Airflow DAG: GK2A Satellite Collector & East Asia Tiling DAG (satellite_collector_dag)
-- Schedule: every 10 minutes starting at 00:01 (`1-59/10 * * * *` -> 00:01, 00:11, 00:21, ..., 23:51)
+- Schedule: every 10 minutes starting at 00:08 (`8-59/10 * * * *` -> 00:08, 00:18, 00:28, ..., 23:58)
+  to accommodate KMA GK2A ~4-6 minute publication latency after each 10-minute observation slot.
 - Phase 1 (fetch_raw_frame):
     Fetches the 10-minute KMA GEO-KOMPSAT-2A (GK2A) satellite image (default: East Asia `ea`, `ir105`)
     using `KMA_SERVICE_KEY` from `.env` (with KMA repository fallback) and stores the unmodified
@@ -215,8 +216,8 @@ def tile_and_publish_frame_task(**context) -> dict:
 default_args = {
     "owner": "starlight",
     "depends_on_past": False,
-    "retries": 2,
-    "retry_delay": timedelta(minutes=1),
+    "retries": 4,
+    "retry_delay": timedelta(minutes=2),
 }
 
 with DAG(
@@ -224,9 +225,9 @@ with DAG(
     default_args=default_args,
     description=(
         "Operational GK2A satellite collector & East Asia 10°x10° tile publisher "
-        "(runs every 10 minutes starting at 00:01 KST)"
+        "(runs every 10 minutes starting at 00:08 KST)"
     ),
-    schedule_interval="1-59/10 * * * *",
+    schedule_interval="8-59/10 * * * *",
     start_date=_KST_START_DATE,
     catchup=False,
     max_active_runs=1,

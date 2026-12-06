@@ -390,12 +390,45 @@ def test_backfill_10min_range(temp_sat_storage: SatelliteStorage):
     assert summary["endKst"] == "2026-12-06T09:20:00+09:00"
 
 
-def test_airflow_dag_schedule_starts_at_0001_every_10_minutes():
+def test_airflow_dag_schedule_starts_at_0008_every_10_minutes():
     dag_path = Path(__file__).resolve().parent.parent / "airflow" / "dags" / "satellite_collector_dag.py"
     source = dag_path.read_text(encoding="utf-8")
-    assert 'schedule_interval="1-59/10 * * * *"' in source
+    assert 'schedule_interval="8-59/10 * * * *"' in source
+    assert '"retries": 4' in source
+    assert '"retry_delay": timedelta(minutes=2)' in source
     assert 'conf.get("allow_fallback_slots", False)' in source
     assert "fetch_raw_op >> tile_publish_op" in source
+
+
+def test_direct_repo_tries_srv_and_thn_suffixes_when_bare_png_returns_html():
+    # Make a valid PNG > 10KB (min_bytes=10000 in direct repo check)
+    arr = np.random.default_rng(42).integers(0, 255, size=(160, 160), dtype=np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode="L").save(buf, format="PNG")
+    big_png = buf.getvalue()
+    assert len(big_png) >= 10000
+
+    target = datetime(2026, 12, 6, 7, 0, tzinfo=timezone.utc)
+    seen_urls: list[str] = []
+
+    def fake_fetcher(url: str, headers: dict[str, str], timeout: int) -> bytes:
+        seen_urls.append(url)
+        if url.endswith(".srv.png"):
+            return big_png
+        return b"<!DOCTYPE html><html>not found</html>"
+
+    data, obs_dt, src_url = fetch_gk2a_image_data(
+        service_key="",
+        area="ea",
+        data_type="ir105",
+        target_time=target,
+        repo_base_url="https://example.test/sat/gk2a",
+        bytes_fetcher=fake_fetcher,
+    )
+    assert data == big_png
+    assert obs_dt == target
+    assert src_url.endswith("202612060700.srv.png")
+    assert seen_urls == ["https://example.test/sat/gk2a/EA/gk2a_ami_le1b_ir105_ea020lc_202612060700.srv.png"]
 
 
 def test_cli_backfill_exits_nonzero_on_failure(monkeypatch):
