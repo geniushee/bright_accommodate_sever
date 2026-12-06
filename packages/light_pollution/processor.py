@@ -90,6 +90,85 @@ def _alpha_for_rgb(rgb: tuple[int, int, int]) -> int:
     return LORENZ_RGB_ALPHA[nearest]
 
 
+# Canonical David Lorenz RGB -> Bortle scale (1..9)
+LORENZ_RGB_BORTLE: dict[tuple[int, int, int], int] = {
+    (0, 0, 0): 1,
+    (34, 34, 34): 1,
+    (66, 66, 66): 2,
+    (20, 47, 114): 3,
+    (33, 84, 216): 3,
+    (15, 87, 20): 4,
+    (31, 161, 42): 4,
+    (110, 100, 30): 4,
+    (184, 166, 37): 5,
+    (191, 100, 30): 5,
+    (253, 150, 80): 6,
+    (251, 90, 73): 6,
+    (251, 153, 138): 7,
+    (160, 160, 160): 7,
+    (242, 242, 242): 8,
+    (255, 255, 255): 9,
+}
+
+
+def _bortle_for_rgb(rgb: tuple[int, int, int]) -> int:
+    if rgb in LORENZ_RGB_BORTLE:
+        return LORENZ_RGB_BORTLE[rgb]
+    nearest = min(
+        LORENZ_RGB_BORTLE.keys(),
+        key=lambda c: (c[0] - rgb[0]) ** 2 + (c[1] - rgb[1]) ** 2 + (c[2] - rgb[2]) ** 2,
+    )
+    return LORENZ_RGB_BORTLE[nearest]
+
+
+def build_palette_bortle_lut(src_img: Image.Image) -> np.ndarray:
+    """Build a (256,) uint8 LUT mapping palette index -> Bortle class (1..9)."""
+    palette = src_img.getpalette() or [0] * (256 * 3)
+    num_entries = min(256, len(palette) // 3)
+    lut = np.ones((256,), dtype=np.uint8)
+    for idx in range(num_entries):
+        rgb = (palette[idx * 3], palette[idx * 3 + 1], palette[idx * 3 + 2])
+        lut[idx] = _bortle_for_rgb(rgb)
+    return lut
+
+
+def _compute_lp_tile_metrics(warped_p: np.ndarray, bortle_lut: np.ndarray) -> dict[str, Any]:
+    bortle_arr = bortle_lut[warped_p]
+    counts = np.bincount(bortle_arr.ravel(), minlength=10)
+    total = int(counts[1:10].sum())
+    if total == 0:
+        return {
+            "minBortle": 1,
+            "maxBortle": 1,
+            "avgBortle": 1.0,
+            "darkSkyRatio": 1.0,
+            "darkCategory": "EXCELLENT",
+            "bortleHistogram": {"1": 1.0},
+        }
+    present = [b for b in range(1, 10) if counts[b] > 0]
+    min_b = present[0]
+    max_b = present[-1]
+    avg_b = round(sum(b * int(counts[b]) for b in present) / total, 3)
+    dark_ratio = round(int(counts[1:5].sum()) / total, 4)
+    if dark_ratio >= 0.7 and avg_b <= 3.0:
+        cat = "EXCELLENT"
+    elif dark_ratio >= 0.45 and avg_b <= 4.5:
+        cat = "GOOD"
+    elif avg_b <= 6.0:
+        cat = "MODERATE"
+    else:
+        cat = "URBAN"
+    hist = {str(b): round(int(counts[b]) / total, 4) for b in present}
+    return {
+        "minBortle": min_b,
+        "maxBortle": max_b,
+        "avgBortle": avg_b,
+        "darkSkyRatio": dark_ratio,
+        "darkCategory": cat,
+        "bortleHistogram": hist,
+    }
+
+
 def build_palette_rgba_lut(src_img: Image.Image) -> np.ndarray:
     """
     Build a (256, 4) uint8 RGBA lookup table from an indexed PNG palette.
@@ -118,7 +197,7 @@ def _resolve_backend(
 
 def generate_world_viirs_tiles(
     raw_png_bytes: bytes | None = None,
-    raw_key: str = "light_pollution/world2025.png",
+    raw_key: str = "lightpollution/world2025.png",
     backend: StorageBackend | None = None,
     data_root: str | Path | None = None,
     year: int = 2025,
@@ -128,7 +207,7 @@ def generate_world_viirs_tiles(
     lat_max_bound: int = 75,
     lon_min_bound: int = -180,
     lon_max_bound: int = 180,
-    tile_prefix: str = "tiles",
+    tile_prefix: str = "lightpollution",
 ) -> dict[str, Any]:
     """
     Split a full-resolution 1/120 deg world light pollution PNG (43200x16800,
@@ -155,6 +234,7 @@ def generate_world_viirs_tiles(
     world_lon_min = -180.0
     ppd = src_img.width / 360.0  # 120.0 for 43200x16800 full-res world map
     rgba_lut = build_palette_rgba_lut(src_img)
+    bortle_lut = build_palette_bortle_lut(src_img)
     prefix = tile_prefix.strip("/")
 
     manifest: dict[str, Any] = {
@@ -209,13 +289,14 @@ def generate_world_viirs_tiles(
                 continue
 
             warped_p = crop_arr[np.ix_(rel_y, rel_x)]
+            tile_metrics = _compute_lp_tile_metrics(warped_p, bortle_lut)
             rgba_img = rgba_lut[warped_p]
 
             buf = io.BytesIO()
             Image.fromarray(rgba_img, mode="RGBA").save(buf, format="PNG", optimize=True)
             tile_bytes = buf.getvalue()
 
-            tile_filename = f"tile_{tile_key}.png"
+            tile_filename = f"{year}_tile_{tile_key}.png"
             object_key = f"{prefix}/{tile_filename}"
             tile_url = store.put_bytes(
                 scope="public",
@@ -233,6 +314,7 @@ def generate_world_viirs_tiles(
                 "width": cur_width,
                 "height": out_height,
                 "sizeKb": round(len(tile_bytes) / 1024, 1),
+                "metrics": tile_metrics,
             }
             generated += 1
 
@@ -244,6 +326,15 @@ def generate_world_viirs_tiles(
         cache_control=CACHE_CONTROL_MUTABLE,
     )
 
+    from db.repository import sync_light_pollution_manifest, try_sync_to_db
+
+    db_sync = try_sync_to_db(
+        sync_light_pollution_manifest,
+        manifest,
+        tile_prefix=prefix,
+        raw_object_key=raw_key,
+    )
+
     return {
         "backend": store.backend_name,
         "year": year,
@@ -253,6 +344,7 @@ def generate_world_viirs_tiles(
         "totalGridCells": generated + skipped_empty,
         "manifestKey": manifest_key,
         "manifestUrl": manifest_url,
+        "dbSync": db_sync,
     }
 
 
@@ -271,7 +363,7 @@ def process_nasa_black_marble_h5(
 
     store = _resolve_backend(backend=backend, data_root=data_root)
     resolved_h5 = (h5_filename or "").strip() or get_nasa_h5_filename()
-    raw_key = f"light_pollution/{resolved_h5}"
+    raw_key = f"viirs/{resolved_h5}"
 
     with tempfile.TemporaryDirectory(prefix="starlight_h5_") as tmp_dir:
         tmp_h5_path = Path(tmp_dir) / resolved_h5
@@ -311,7 +403,10 @@ def process_nasa_black_marble_h5(
 
         rgba = np.zeros((out_height, out_width, 4), dtype=np.uint8)
         glow_mask = warped > 0.15
+        glow_pixel_ratio = round(float(glow_mask.mean()), 4)
         rad = warped[glow_mask]
+        mean_radiance = round(float(rad.mean()), 4) if rad.size else 0.0
+        p95_radiance = round(float(np.percentile(rad, 95)), 4) if rad.size else 0.0
         del warped
         norm = np.clip(np.log10(rad + 1.0) / np.log10(300.0), 0.0, 1.0)
 
@@ -342,6 +437,11 @@ def process_nasa_black_marble_h5(
         "width": out_width,
         "height": out_height,
         "fileSizeKb": file_size_kb,
+        "metrics": {
+            "meanRadiance": mean_radiance,
+            "p95Radiance": p95_radiance,
+            "glowPixelRatio": glow_pixel_ratio,
+        },
     }
     store.put_json(
         scope="public",
@@ -350,13 +450,22 @@ def process_nasa_black_marble_h5(
         cache_control=CACHE_CONTROL_MUTABLE,
     )
 
+    from db.repository import sync_vnp46a4_meta, try_sync_to_db
+
+    meta["dbSync"] = try_sync_to_db(
+        sync_vnp46a4_meta,
+        meta,
+        object_key=get_nasa_image_key(),
+        raw_object_key=raw_key,
+    )
+
     return meta
 
 
-def generate_viirs_grid_tiles(data_root: str | Path) -> dict[str, Any]:
+def generate_viirs_grid_tiles(data_root: str | Path, year: int = 2025) -> dict[str, Any]:
     """Legacy Asia-only raster splitter retained for backward compatibility."""
     root = Path(data_root)
-    asia_path = root / "raw" / "light_pollution" / "asia2025.png"
+    asia_path = root / "raw" / "lightpollution" / f"asia{year}.png"
     if not asia_path.exists():
         raise FileNotFoundError(f"Raster file not found: {asia_path}")
 
@@ -365,7 +474,7 @@ def generate_viirs_grid_tiles(data_root: str | Path) -> dict[str, Any]:
     rgba_lut = build_palette_rgba_lut(src_img)
 
     as_lat_max, as_lon_min, ppd, tile_size = 75.0, 60.0, 120.0, 10
-    out_dir = root / "public" / "tiles"
+    out_dir = root / "public" / "lightpollution"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     manifest: dict[str, Any] = {
@@ -405,9 +514,10 @@ def generate_viirs_grid_tiles(data_root: str | Path) -> dict[str, Any]:
                 continue
 
             warped_p = crop_arr[np.ix_(rel_y, rel_x)]
+            tile_metrics = _compute_lp_tile_metrics(warped_p, bortle_lut)
             rgba_img = rgba_lut[warped_p]
 
-            tile_filename = f"tile_{tile_key}.png"
+            tile_filename = f"{year}_tile_{tile_key}.png"
             tile_path = out_dir / tile_filename
             tmp_tile = out_dir / f"{tile_filename}.tmp.{os.getpid()}"
             Image.fromarray(rgba_img, mode="RGBA").save(tmp_tile, format="PNG", optimize=True)

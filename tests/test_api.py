@@ -24,11 +24,11 @@ def test_health_endpoint(client: TestClient):
 
 def test_static_and_api_meta_endpoints(client: TestClient):
     # 1. Direct StaticFiles access to latest_meta.json
-    res_static = client.get("/storage/test/satellite/latest_meta.json")
+    res_static = client.get("/storage/test/cloud/latest_meta.json")
     assert res_static.status_code == 200
     meta = res_static.json()
     assert meta["observedAt"] == "2026-11-23T13:40:00Z"
-    assert meta["imagePath"] == "/storage/test/satellite/frames/2026/11/23/1340.png"
+    assert meta["imagePath"] == "/storage/test/cloud/20261123/1340.png"
     assert meta["isMock"] is True
     assert "bounds" in meta
 
@@ -38,7 +38,7 @@ def test_static_and_api_meta_endpoints(client: TestClient):
     assert res_api.json()["imagePath"] == meta["imagePath"]
 
     # 3. Direct StaticFiles access to frame image (PNG)
-    res_img = client.get("/storage/test/satellite/frames/2026/11/23/1340.png")
+    res_img = client.get("/storage/test/cloud/20261123/1340.png")
     assert res_img.status_code == 200
     assert res_img.headers["content-type"] in ["image/png", "application/octet-stream"]
     # PNG signature check: \x89PNG\r\n\x1a\n

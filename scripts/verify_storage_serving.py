@@ -46,12 +46,13 @@ def main() -> None:
     print(f"Backend: {backend.backend_name}")
     if cfg.backend == "s3":
         print(f"Endpoint: {cfg.s3_endpoint_url}")
-        print(f"Buckets:  raw={cfg.s3_raw_bucket}, public={cfg.s3_public_bucket}")
+        print(f"Buckets:  raw={cfg.s3_raw_bucket}, public={cfg.s3_public_bucket}, private={cfg.s3_private_bucket}")
         print(f"Public:   {cfg.s3_public_base_url}")
 
     png_key = "smoke_test/check.png"
     json_key = "smoke_test/check.json"
     raw_key = "smoke_test/raw_check.bin"
+    private_key = "smoke_test/private_check.bin"
 
     # 1. Create tiny valid PNG
     buf = io.BytesIO()
@@ -61,6 +62,9 @@ def main() -> None:
     try:
         raw_uri = backend.put_bytes("raw", raw_key, b"starlight-raw-check")
         print(f"[OK] Uploaded raw object: {raw_uri}")
+
+        private_uri = backend.put_bytes("private", private_key, b"starlight-private-check")
+        print(f"[OK] Uploaded private object: {private_uri}")
 
         png_url = backend.put_bytes(
             "public",
@@ -81,6 +85,7 @@ def main() -> None:
 
         # 2. Backend read-back
         assert backend.get_bytes("raw", raw_key) == b"starlight-raw-check"
+        assert backend.get_bytes("private", private_key) == b"starlight-private-check"
         assert backend.get_bytes("public", png_key) == png_bytes
         assert backend.get_json("public", json_key)["imageUrl"] == png_url
         print("[OK] Backend read-back verified")
@@ -103,6 +108,7 @@ def main() -> None:
     finally:
         if not args.keep:
             backend.delete("raw", raw_key)
+            backend.delete("private", private_key)
             backend.delete("public", png_key)
             backend.delete("public", json_key)
             print("[OK] Cleaned up smoke-test objects")

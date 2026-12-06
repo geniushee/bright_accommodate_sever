@@ -52,6 +52,7 @@ class S3StorageBackend(StorageBackend):
         self.config = config
         self.raw_bucket = config.s3_raw_bucket
         self.public_bucket = config.s3_public_bucket
+        self.private_bucket = config.s3_private_bucket
         self.public_base_url = config.s3_public_base_url.rstrip("/")
 
         if client is not None:
@@ -73,7 +74,13 @@ class S3StorageBackend(StorageBackend):
         return "s3"
 
     def _bucket_for(self, scope: StorageScope) -> str:
-        return self.raw_bucket if scope == "raw" else self.public_bucket
+        if scope == "raw":
+            return self.raw_bucket
+        if scope == "public":
+            return self.public_bucket
+        if scope == "private":
+            return self.private_bucket
+        raise ValueError(f"Unsupported storage scope: {scope!r}")
 
     def public_url(self, key: str) -> str:
         clean_key = normalize_key(key)

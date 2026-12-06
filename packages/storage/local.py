@@ -16,10 +16,12 @@ class LocalStorageBackend(StorageBackend):
         self.data_root = Path(data_root).resolve()
         self.raw_root = self.data_root / "raw"
         self.public_root = self.data_root / "public"
+        self.private_root = self.data_root / "private"
         self.url_prefix = url_prefix.rstrip("/") or "/storage"
 
         self.raw_root.mkdir(parents=True, exist_ok=True)
         self.public_root.mkdir(parents=True, exist_ok=True)
+        self.private_root.mkdir(parents=True, exist_ok=True)
 
     @property
     def backend_name(self) -> str:
@@ -27,7 +29,14 @@ class LocalStorageBackend(StorageBackend):
 
     def _resolve_path(self, scope: StorageScope, key: str) -> Path:
         clean_key = normalize_key(key)
-        base = self.raw_root if scope == "raw" else self.public_root
+        if scope == "raw":
+            base = self.raw_root
+        elif scope == "public":
+            base = self.public_root
+        elif scope == "private":
+            base = self.private_root
+        else:
+            raise ValueError(f"Unsupported storage scope: {scope!r}")
         return base / clean_key
 
     def public_url(self, key: str) -> str:

@@ -74,7 +74,7 @@ def test_collect_and_publish_stays_with_world_raster_in_s3(monkeypatch):
         s3_public_base_url="http://localhost:9000/starlight-public",
     )
     backend = S3StorageBackend(cfg, client=fake_s3)
-    backend.put_bytes("raw", "light_pollution/world2025.png", buf.getvalue(), content_type="image/png")
+    backend.put_bytes("raw", "lightpollution/world2025.png", buf.getvalue(), content_type="image/png")
 
     def fake_fetch(_endpoint, _params):
         return [
@@ -99,12 +99,12 @@ def test_collect_and_publish_stays_with_world_raster_in_s3(monkeypatch):
             },
         ]
 
-    monkeypatch.setenv("TOUR_API_BASE_URL", "https://apis.data.go.kr/B551011/KorService2")
+    monkeypatch.setenv("TOUR_API_BASE_URL", "https://example.test/KorService2")
     monkeypatch.setattr("packages.stays.collector._fetch_tour_json", fake_fetch)
 
     res = collect_and_publish_stays(service_key="dummy-key", backend=backend)
     assert res["backend"] == "s3"
-    assert res["rasterKey"] == "light_pollution/world2025.png"
+    assert res["rasterKey"] == "lightpollution/world2025.png"
     assert res["count"] == 1
     assert res["outputUrl"] == "http://localhost:9000/starlight-public/stays/bortle5_stays_100.json"
 

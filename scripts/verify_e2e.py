@@ -46,7 +46,7 @@ def run_verification():
         img=img1,
         observed_at=t1,
         is_mock=True,
-        sub_namespace="test/satellite",
+        sub_namespace="test/cloud",
         bounds=KO_BOUNDS,
     )
     print(f"  Result: {res1}")
@@ -64,13 +64,13 @@ def run_verification():
     print("  ✓ GET /health -> 200 OK")
 
     # Latest meta via StaticFiles
-    r_meta_static = client.get("/storage/test/satellite/latest_meta.json")
+    r_meta_static = client.get("/storage/test/cloud/latest_meta.json")
     assert r_meta_static.status_code == 200, f"Static meta failed: {r_meta_static.status_code}"
     meta_json = r_meta_static.json()
     assert meta_json["observedAt"] == "2026-11-23T13:40:00Z"
-    assert meta_json["imagePath"] == "/storage/test/satellite/frames/2026/11/23/1340.png"
+    assert meta_json["imagePath"] == "/storage/test/cloud/20261123/1340.png"
     assert meta_json["isMock"] is True
-    print(f"  ✓ GET /storage/test/satellite/latest_meta.json -> 200 OK (observedAt: {meta_json['observedAt']})")
+    print(f"  ✓ GET /storage/test/cloud/latest_meta.json -> 200 OK (observedAt: {meta_json['observedAt']})")
 
     # Frame PNG via StaticFiles
     r_img = client.get(meta_json["imagePath"])
@@ -79,11 +79,11 @@ def run_verification():
     print(f"  ✓ GET {meta_json['imagePath']} -> 200 OK ({len(r_img.content)} bytes, valid PNG header)")
 
     # Day manifest via StaticFiles
-    r_manifest = client.get("/storage/test/satellite/manifests/2026/11/23.json")
+    r_manifest = client.get("/storage/test/cloud/manifests/20261123.json")
     assert r_manifest.status_code == 200, f"Manifest failed: {r_manifest.status_code}"
     manifest_json = r_manifest.json()
     assert manifest_json["count"] == 1
-    print(f"  ✓ GET /storage/test/satellite/manifests/2026/11/23.json -> 200 OK (count: {manifest_json['count']})")
+    print(f"  ✓ GET /storage/test/cloud/manifests/20261123.json -> 200 OK (count: {manifest_json['count']})")
 
     # ---------------------------------------------------------
     # 3. Idempotency Check (Re-running Same Time T1)
@@ -95,7 +95,7 @@ def run_verification():
         img=img1_dup,
         observed_at=t1,
         is_mock=True,
-        sub_namespace="test/satellite",
+        sub_namespace="test/cloud",
         bounds=KO_BOUNDS,
     )
     with open(res1["manifestPath"], "r", encoding="utf-8") as f:
@@ -115,14 +115,14 @@ def run_verification():
         img=img2,
         observed_at=t2,
         is_mock=True,
-        sub_namespace="test/satellite",
+        sub_namespace="test/cloud",
         bounds=KO_BOUNDS,
     )
     assert res2["isLatest"] is True
     with open(res2["latestMetaPath"], "r", encoding="utf-8") as f:
         latest_after_t2 = json.load(f)
     assert latest_after_t2["observedAt"] == "2026-11-23T13:50:00Z"
-    assert latest_after_t2["imagePath"] == "/storage/test/satellite/frames/2026/11/23/1350.png"
+    assert latest_after_t2["imagePath"] == "/storage/test/cloud/20261123/1350.png"
     print(f"  ✓ Latest pointer advanced to T2: {latest_after_t2['imagePath']}")
 
     # ---------------------------------------------------------
@@ -136,7 +136,7 @@ def run_verification():
         img=img0,
         observed_at=t0,
         is_mock=True,
-        sub_namespace="test/satellite",
+        sub_namespace="test/cloud",
         bounds=KO_BOUNDS,
     )
     assert res0["isLatest"] is False, "Backfilled frame should NOT be marked latest"

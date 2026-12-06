@@ -2,9 +2,9 @@
 Manual batch orchestrator for World Light Pollution Atlas:
   1. Download borderless full-resolution world PNG (1/120 deg, 43200x16800) from
      https://djlorenz.github.io/astronomy/lp/ (or load from local file / existing raw bucket)
-  2. Upload raw PNG to raw storage (starlight-raw/light_pollution/world{year}.png)
+  2. Upload raw PNG to raw storage (starlight-raw/lightpollution/world{year}.png)
   3. Generate 10°x10° Web Mercator RGBA tiles for the full world (-65..75, -180..180)
-  4. Upload tiles and tiles_manifest.json to public storage (starlight-public/tiles/*)
+  4. Upload tiles ({year}_tile_{lat}_{lon}.png) and tiles_manifest.json to public storage (starlight-public/lightpollution/*)
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def ingest_world_raw(
     Phase 1: Acquire borderless full-res world PNG and upload it to raw storage.
     """
     store = backend or get_storage_backend()
-    raw_key = f"light_pollution/world{year}.png"
+    raw_key = f"lightpollution/world{year}.png"
 
     if skip_download:
         if not store.exists("raw", raw_key):
@@ -106,7 +106,7 @@ def run_world_light_pollution_batch(
     lat_max: int = 75,
     lon_min: int = -180,
     lon_max: int = 180,
-    tile_prefix: str = "tiles",
+    tile_prefix: str = "lightpollution",
     backend: StorageBackend | None = None,
 ) -> dict[str, Any]:
     """

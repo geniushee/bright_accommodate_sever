@@ -60,6 +60,7 @@ services:
       S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:?S3_ENDPOINT_URL is required in .env}
       S3_RAW_BUCKET: ${S3_RAW_BUCKET:?S3_RAW_BUCKET is required in .env}
       S3_PUBLIC_BUCKET: ${S3_PUBLIC_BUCKET:?S3_PUBLIC_BUCKET is required in .env}
+      S3_PRIVATE_BUCKET: ${S3_PRIVATE_BUCKET:-starlight-private}
     entrypoint: /bin/sh
     command:
       - -c
@@ -69,7 +70,10 @@ services:
           aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api create-bucket --bucket "$${S3_RAW_BUCKET}"
         aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api head-bucket --bucket "$${S3_PUBLIC_BUCKET}" 2>/dev/null || \
           aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api create-bucket --bucket "$${S3_PUBLIC_BUCKET}"
+        aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api head-bucket --bucket "$${S3_PRIVATE_BUCKET}" 2>/dev/null || \
+          aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api create-bucket --bucket "$${S3_PRIVATE_BUCKET}"
         aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api delete-bucket-policy --bucket "$${S3_RAW_BUCKET}"
+        aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api delete-bucket-policy --bucket "$${S3_PRIVATE_BUCKET}"
         POLICY="{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":[\"*\"]},\"Action\":[\"s3:GetObject\"],\"Resource\":[\"arn:aws:s3:::$${S3_PUBLIC_BUCKET}/*\"]}]}"
         aws --endpoint-url "$${S3_ENDPOINT_URL}" s3api put-bucket-policy --bucket "$${S3_PUBLIC_BUCKET}" --policy "$${POLICY}"
     restart: "no"
@@ -121,11 +125,13 @@ services:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
       AIRFLOW__WEBSERVER__EXPOSE_CONFIG: 'true'
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_WEBSERVER_SECRET_KEY:?AIRFLOW_WEBSERVER_SECRET_KEY is required in .env}
       PYTHONPATH: /opt/airflow/packages
       _PIP_ADDITIONAL_REQUIREMENTS: "pillow numpy h5py boto3"
     ports:
       - "${AIRFLOW_PORT:-8080}:8080"
     volumes:
+      - airflow-logs-volume:/opt/airflow/logs
       - ./airflow/dags:/opt/airflow/dags:ro
       - ./packages:/opt/airflow/packages:ro
       - ./scripts:/opt/airflow/scripts:ro
@@ -144,9 +150,11 @@ services:
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:?POSTGRES_USER is required in .env}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required in .env}
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_WEBSERVER_SECRET_KEY:?AIRFLOW_WEBSERVER_SECRET_KEY is required in .env}
       PYTHONPATH: /opt/airflow/packages
       _PIP_ADDITIONAL_REQUIREMENTS: "pillow numpy h5py boto3"
     volumes:
+      - airflow-logs-volume:/opt/airflow/logs
       - ./airflow/dags:/opt/airflow/dags:ro
       - ./packages:/opt/airflow/packages:ro
       - ./scripts:/opt/airflow/scripts:ro
@@ -165,3 +173,4 @@ services:
 volumes:
   postgres-db-volume:
   minio-data-volume:
+  airflow-logs-volume:

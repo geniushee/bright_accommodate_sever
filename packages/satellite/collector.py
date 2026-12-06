@@ -68,19 +68,21 @@ def publish_frame(
     img: Image.Image,
     observed_at: datetime,
     is_mock: bool,
-    sub_namespace: str = "satellite",
+    sub_namespace: str = "cloud",
     bounds: dict | None = None,
     raw_bytes: bytes | None = None,
+    tile_x: str | int | None = None,
+    tile_y: str | int | None = None,
 ) -> dict[str, Any]:
     """
     Unified publishing step:
-      1. Optionally saves raw bytes to raw/<sub_namespace>/...
-      2. Saves processed image to public/<sub_namespace>/frames/...
-      3. Updates manifest public/<sub_namespace>/manifests/YYYY/MM/DD.json
+      1. Optionally saves raw bytes to raw/<sub_namespace>/YYYYMMDD/HHMM.png
+      2. Saves processed image to public/<sub_namespace>/YYYYMMDD/HHMM.png (or tiled)
+      3. Updates manifest public/<sub_namespace>/manifests/YYYYMMDD.json
       4. Updates latest_meta.json public/<sub_namespace>/latest_meta.json
     """
     if bounds is None:
-        bounds = KO_BOUNDS if "ko" in sub_namespace or "satellite" in sub_namespace else EA_BOUNDS
+        bounds = KO_BOUNDS if any(tok in sub_namespace for tok in ("ko", "cloud", "satellite")) else EA_BOUNDS
 
     raw_path = None
     if raw_bytes is not None:
@@ -96,6 +98,8 @@ def publish_frame(
         sub_namespace=sub_namespace,
         bounds=bounds,
         is_mock=is_mock,
+        tile_x=tile_x,
+        tile_y=tile_y,
     )
 
     if raw_path:

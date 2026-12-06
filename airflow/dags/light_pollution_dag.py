@@ -4,11 +4,11 @@ Airflow Manual DAG: World Light Pollution Atlas Batch (light_pollution_dag)
 - Task 1 (ingest_world_raw):
     Downloads borderless full-resolution (1/120 deg, 43200x16800) world map PNG
     from https://djlorenz.github.io/astronomy/lp/ and stores it in raw storage
-    (starlight-raw/light_pollution/world{year}.png).
+    (starlight-raw/lightpollution/world{year}.png).
 - Task 2 (generate_world_tiles):
     Reads raw PNG from raw storage, splits the full world (-65..75, -180..180)
-    into 10°x10° Web Mercator RGBA PNG tiles, and uploads tiles + tiles_manifest.json
-    to public storage (starlight-public/tiles/*).
+    into 10°x10° Web Mercator RGBA PNG tiles ({year}_tile_{lat}_{lon}.png),
+    and uploads tiles + tiles_manifest.json to public storage (starlight-public/lightpollution/*).
 
 Trigger with optional config JSON (dag_run.conf):
 {
@@ -20,7 +20,7 @@ Trigger with optional config JSON (dag_run.conf):
   "lat_max": 75,
   "lon_min": -180,
   "lon_max": 180,
-  "tile_prefix": "tiles"
+  "tile_prefix": "lightpollution"
 }
 """
 
@@ -96,7 +96,7 @@ def generate_world_tiles_task(**context) -> dict:
     default_lat_min, default_lat_max, default_lon_min, default_lon_max = get_lp_bounds()
 
     year = int(conf.get("year", ingest_info.get("year", get_lp_default_year())))
-    raw_key = str(ingest_info.get("rawKey") or f"light_pollution/world{year}.png")
+    raw_key = str(ingest_info.get("rawKey") or f"lightpollution/world{year}.png")
     source_url = str(ingest_info.get("sourceUrl") or conf.get("source_url") or "")
     tile_size = int(conf.get("tile_size", get_lp_tile_size()))
     lat_min = int(conf.get("lat_min", default_lat_min))

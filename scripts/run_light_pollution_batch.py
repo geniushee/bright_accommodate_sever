@@ -62,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--skip-download",
         action="store_true",
-        help="Skip download/upload of raw PNG and reuse raw/light_pollution/world{year}.png",
+        help="Skip download/upload of raw PNG and reuse raw/lightpollution/world{year}.png",
     )
     parser.add_argument(
         "--allow-non-fullres",
@@ -93,9 +93,9 @@ def main() -> None:
         or args.lon_min != -180
         or args.lon_max != 180
     )
-    if is_partial_region and args.tile_prefix.strip("/") == "tiles":
+    if is_partial_region and args.tile_prefix.strip("/") == "lightpollution":
         print(
-            "[WARN] 부분 영역 실행에 기본 --tile-prefix tiles 를 사용하면 전 세계 tiles_manifest.json 을 덮어씁니다. "
+            "[WARN] 부분 영역 실행에 기본 --tile-prefix lightpollution 을 사용하면 전 세계 tiles_manifest.json 을 덮어씁니다. "
             "지역 테스트 시 --tile-prefix smoke-korea 등 별도 경로 지정을 권장합니다.",
             file=sys.stderr,
         )

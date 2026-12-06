@@ -69,8 +69,8 @@ def test_find_world_map_url_in_html_prefers_borderless_png():
       <a href="../lp2025/world2025.png">Full res borderless</a>
     </body></html>
     """
-    url = find_world_map_url_in_html(html, "https://djlorenz.github.io/astronomy/lp/", 2025)
-    assert url == "https://djlorenz.github.io/astronomy/lp2025/world2025.png"
+    url = find_world_map_url_in_html(html, "https://example.test/astronomy/lp/", 2025)
+    assert url == "https://example.test/astronomy/lp2025/world2025.png"
 
 
 def test_generate_world_tiles_and_batch_with_fake_s3(tmp_path):
@@ -113,18 +113,19 @@ def test_generate_world_tiles_and_batch_with_fake_s3(tmp_path):
         backend=backend,
     )
 
-    assert ("starlight-raw", "light_pollution/world2025.png") in fake_s3.objects
+    assert ("starlight-raw", "lightpollution/world2025.png") in fake_s3.objects
     assert result["tiles"]["generatedTiles"] == 1
     assert result["tiles"]["skippedEmptyTiles"] == 5
 
-    tile_obj = fake_s3.objects[("starlight-public", "tiles/tile_35_120.png")]
+    tile_obj = fake_s3.objects[("starlight-public", "lightpollution/2025_tile_35_120.png")]
     assert tile_obj["ContentType"] == "image/png"
     assert tile_obj["CacheControl"] == CACHE_CONTROL_IMMUTABLE
 
-    manifest_obj = fake_s3.objects[("starlight-public", "tiles/tiles_manifest.json")]
+    manifest_obj = fake_s3.objects[("starlight-public", "lightpollution/tiles_manifest.json")]
     assert manifest_obj["CacheControl"] == CACHE_CONTROL_MUTABLE
 
-    manifest = backend.get_json("public", "tiles/tiles_manifest.json")
+    manifest = backend.get_json("public", "lightpollution/tiles_manifest.json")
     assert manifest["tiles"]["35_120"]["hasData"] is True
-    assert manifest["tiles"]["35_120"]["url"] == "http://localhost:9000/starlight-public/tiles/tile_35_120.png"
+    assert manifest["tiles"]["35_120"]["file"] == "2025_tile_35_120.png"
+    assert manifest["tiles"]["35_120"]["url"] == "http://localhost:9000/starlight-public/lightpollution/2025_tile_35_120.png"
     assert manifest["tiles"]["25_110"]["hasData"] is False

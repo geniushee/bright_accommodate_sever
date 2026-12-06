@@ -37,12 +37,12 @@ def test_save_public_frame_and_manifest(temp_storage: SatelliteStorage):
     res = temp_storage.save_public_frame(
         img=img,
         observed_at=obs_time,
-        sub_namespace="test/satellite",
+        sub_namespace="test/cloud",
         bounds=KO_BOUNDS,
         is_mock=True,
     )
 
-    expected_image_path = "/storage/test/satellite/frames/2026/11/23/1340.png"
+    expected_image_path = "/storage/test/cloud/20261123/1340.png"
     assert res["imagePath"] == expected_image_path
     assert res["observedAt"] == "2026-11-23T13:40:00Z"
     assert Path(res["filePath"]).exists()
@@ -74,14 +74,14 @@ def test_idempotent_rerun_no_duplicate(temp_storage: SatelliteStorage):
     temp_storage.save_public_frame(
         img=img,
         observed_at=obs_time,
-        sub_namespace="test/satellite",
+        sub_namespace="test/cloud",
         is_mock=True,
     )
     # Second run with same observation time
     res2 = temp_storage.save_public_frame(
         img=img,
         observed_at=obs_time,
-        sub_namespace="test/satellite",
+        sub_namespace="test/cloud",
         is_mock=True,
     )
 
@@ -103,7 +103,7 @@ def test_latest_pointer_protection_against_past_backfill(temp_storage: Satellite
     res_newer = temp_storage.save_public_frame(
         img=img,
         observed_at=time_newer,
-        sub_namespace="test/satellite",
+        sub_namespace="test/cloud",
         is_mock=True,
     )
     assert res_newer["isLatest"] is True
@@ -112,7 +112,7 @@ def test_latest_pointer_protection_against_past_backfill(temp_storage: Satellite
     res_older = temp_storage.save_public_frame(
         img=img,
         observed_at=time_older,
-        sub_namespace="test/satellite",
+        sub_namespace="test/cloud",
         is_mock=True,
     )
     assert res_older["isLatest"] is False
@@ -122,7 +122,7 @@ def test_latest_pointer_protection_against_past_backfill(temp_storage: Satellite
     with open(res_older["latestMetaPath"], "r", encoding="utf-8") as f:
         latest = json.load(f)
     assert latest["observedAt"] == "2026-11-23T13:50:00Z"
-    assert latest["imagePath"] == "/storage/test/satellite/frames/2026/11/23/1350.png"
+    assert latest["imagePath"] == "/storage/test/cloud/20261123/1350.png"
 
     # 4. Manifest should contain both frames, ordered chronologically
     with open(res_older["manifestPath"], "r", encoding="utf-8") as f:

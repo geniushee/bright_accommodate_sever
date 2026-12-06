@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Literal
 
-StorageScope = Literal["raw", "public"]
+StorageScope = Literal["raw", "public", "private"]
 
 CACHE_CONTROL_IMMUTABLE = os.getenv("STORAGE_CACHE_CONTROL_IMMUTABLE", "public, max-age=31536000, immutable")
 CACHE_CONTROL_MUTABLE = os.getenv("STORAGE_CACHE_CONTROL_MUTABLE", "public, max-age=60")

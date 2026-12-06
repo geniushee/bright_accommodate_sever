@@ -141,6 +141,8 @@ def _load_raster_lookup(
     falls back to asia{year}.png) and return a (lat, lon) -> lp_level lookup function.
     """
     candidate_keys = [raw_key] if raw_key else [
+        f"lightpollution/world{year}.png",
+        f"lightpollution/asia{year}.png",
         f"light_pollution/world{year}.png",
         f"light_pollution/asia{year}.png",
     ]

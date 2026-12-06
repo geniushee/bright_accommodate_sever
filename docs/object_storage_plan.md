@@ -10,8 +10,9 @@ Starlight Stay 백엔드(`bright_accommodate_sever`)의 이미지·타일·메�
 
 ```text
 [Airflow DAGs] ──(boto3 / S3 API)──▶ [Object Storage: MinIO (로컬) / Cloudflare R2 (운영)]
-                                          ├── starlight-raw    (Private: 원본 위성, H5, 래스터)
-                                          └── starlight-public (Public: 정제 PNG, 타일, 매니페스트, 숙소 JSON)
+                                          ├── starlight-raw     (Private: 원천 — lightpollution, viirs, cloud)
+                                          ├── starlight-public  (Public: 서비스 — lightpollution, viirs, cloud, stays)
+                                          └── starlight-private (Private: 비공개 내부 자산)
                                                    │
 [React Frontend] ◀──(HTTPS/CDN 직접 서빙)───────────┘
 [FastAPI Server] ──(메타/숙소 API 응답 및 URL 안내)──▶ [React Frontend]
@@ -24,23 +25,48 @@ Starlight Stay 백엔드(`bright_accommodate_sever`)의 이미지·타일·메�
 
 ## 2. 버킷 및 키(Prefix) 구조
 
-기존 `local_storage/` 경로 구조를 그대로 유지하여 마이그레이션 영향도를 최소화합니다.
+로컬 파일시스템(`/data`)과 S3/MinIO 3개 버킷(`starlight-raw`, `starlight-public`, `starlight-private`)을 동일한 계층 구조로 매핑합니다.
+
+```text
+/data (또는 S3/MinIO 3개 버킷)
+├── raw/ (starlight-raw — 원천)
+│   ├── lightpollution/         # world{yyyy}.png
+│   ├── viirs/                  # {yyyy}/VNP46A3....h5, manifests/...
+│   └── cloud/
+│       └── {yyyymmdd}/
+│           └── {hhmi24}.png    # 예: 20261205/0350.png
+├── public/ (starlight-public — 서비스)
+│   ├── lightpollution/
+│   │   ├── {yyyy}_tile_{xxx}_{yyy}.png
+│   │   └── tiles_manifest.json
+│   ├── viirs/
+│   │   └── {yyyymm}_tile_{xxx}_{yyy}.png
+│   ├── cloud/
+│   │   ├── {yyyymmdd}/
+│   │   │   └── {hhmi24}.png    # 타일 확장 시 {hhmi24}_tile_{xxx}_{yyy}.png
+│   │   ├── manifests/{yyyymmdd}.json
+│   │   └── latest_meta.json
+│   └── stays/
+│       └── bortle5_stays_100.json
+└── private/ (starlight-private — 비공개 내부 자산)
+```
 
 | 버킷 | 접근 권한 | 주요 오브젝트 키 예시 | 용도 |
 | :--- | :--- | :--- | :--- |
-| `starlight-raw` | **Private** (Airflow 전용) | `satellite/YYYY/MM/DD/HHMM.png`<br>`light_pollution/asia2025.png`<br>`light_pollution/VNP46A4...h5` | 원본 위성 영상, 광공해 래스터/HDF5 |
-| `starlight-public` | **Public Read** (익명 읽기) | `satellite/frames/YYYY/MM/DD/HHMM.png`<br>`satellite/manifests/YYYY/MM/DD.json`<br>`satellite/latest_meta.json`<br>`test/satellite/...`<br>`tiles/tile_{lat}_{lon}.png`, `tiles/tiles_manifest.json`<br>`nasa/nasa_viirs_2025_korea.png`<br>`stays/bortle5_stays_100.json` | 프론트엔드 지도 오버레이 및 정제 데이터 |
+| `starlight-raw` | **Private** (Airflow 전용) | `lightpollution/world2025.png`<br>`viirs/2025/VNP46A3...h5`<br>`cloud/20261205/0350.png` | 원천 광공해 래스터, VIIRS HDF5, 위성 구름 원본 |
+| `starlight-public` | **Public Read** (익명 읽기) | `lightpollution/2025_tile_35_120.png`, `lightpollution/tiles_manifest.json`<br>`viirs/202501_tile_030_120.png`<br>`cloud/20261205/0350.png` (`0350_tile_xxx_yyy.png`)<br>`cloud/manifests/20261205.json`, `cloud/latest_meta.json`<br>`test/cloud/...`<br>`stays/bortle5_stays_100.json` | 프론트엔드 지도 오버레이 및 정제 데이터 |
+| `starlight-private` | **Private** (백엔드/내부 전용) | 내부 분석 결과, 비공개 리포트 등 | 외부 비공개 서비스 자산 |
 
 ---
 
 ## 3. 캐싱 및 수명주기(Lifecycle) 정책
 
 - **Cache-Control 헤더 차등 적용** (업로드 시 `Metadata` / `CacheControl` 지정):
-  - **불변 파일** (`frames/*.png`, `tiles/tile_*.png`, `nasa/*.png`): `public, max-age=31536000, immutable`
+  - **불변 파일** (`cloud/*/*.png`, `lightpollution/*_tile_*.png`, `viirs/*.png`): `public, max-age=31536000, immutable`
   - **주기적 갱신 파일** (`latest_meta.json`, 당일 `manifests/*.json`, `bortle5_stays_100.json`): `public, max-age=60`
 - **수명주기(Lifecycle) 만료 규칙** (운영 R2 적용 권장):
-  - `starlight-raw/satellite/`: 7~14일 경과 시 자동 삭제
-  - `starlight-public/satellite/frames/`: 30일 경과 시 자동 삭제 (보관 정책에 따라 조정)
+  - `starlight-raw/cloud/`: 7~14일 경과 시 자동 삭제
+  - `starlight-public/cloud/`: 30일 경과 시 자동 삭제 (보관 정책에 따라 조정)
 
 ---
 
@@ -52,10 +78,11 @@ Starlight Stay 백엔드(`bright_accommodate_sever`)의 이미지·타일·메�
 STORAGE_BACKEND=s3                      # local | s3
 S3_ENDPOINT_URL=http://minio:9000       # 운영 R2: https://<ACCOUNT_ID>.r2.cloudflarestorage.com
 S3_REGION=us-east-1                     # 운영 R2: auto
-S3_ACCESS_KEY_ID=minioadmin
-S3_SECRET_ACCESS_KEY=minioadmin
+S3_ACCESS_KEY_ID=<S3_ACCESS_KEY_ID>
+S3_SECRET_ACCESS_KEY=<S3_SECRET_ACCESS_KEY>
 S3_RAW_BUCKET=starlight-raw
 S3_PUBLIC_BUCKET=starlight-public
+S3_PRIVATE_BUCKET=starlight-private
 S3_PUBLIC_BASE_URL=http://localhost:9000/starlight-public  # 운영 R2: https://cdn.example.com
 ```
 
@@ -66,7 +93,7 @@ S3_PUBLIC_BASE_URL=http://localhost:9000/starlight-public  # 운영 R2: https://
 ### Phase 1. 로컬 MinIO 인프라 구성 (완료)
 - [docker-compose.yml](../docker-compose.yml)에 `minio` 및 버킷 자동 초기화 컨테이너 `minio-init` 추가
   - API: `http://localhost:9000`, 웹 콘솔: `http://localhost:9001`
-  - `starlight-raw`(비공개), `starlight-public`(공개 읽기) 버킷 자동 생성 및 CORS 활성화
+  - `starlight-raw`(비공개), `starlight-public`(공개 읽기), `starlight-private`(비공개) 버킷 자동 생성 및 CORS 활성화
 - [.env.example](../.env.example)에 MinIO / S3 환경변수 항목 추가
 
 ### Phase 2. 공용 스토리지 추상화 계층 구현 (`packages/storage/`)
@@ -85,6 +112,6 @@ S3_PUBLIC_BASE_URL=http://localhost:9000/starlight-public  # 운영 R2: https://
 - **테스트 보강**: MinIO(또는 모킹) 대상 업로드/조회/포인터 보호 단위·통합 테스트 추가
 
 ### Phase 4. Cloudflare R2 운영 전환
-- Cloudflare R2 버킷(`starlight-raw`, `starlight-public`) 생성 및 커스텀 도메인 연결
+- Cloudflare R2 버킷(`starlight-raw`, `starlight-public`, `starlight-private`) 생성 및 커스텀 도메인 연결
 - CORS 정책(프론트엔드 도메인 허용) 및 위성 프레임 Lifecycle 만료 규칙 설정
 - 운영 `.env`에 R2 엔드포인트·액세스 키·공개 도메인(`S3_PUBLIC_BASE_URL`)만 교체하여 배포

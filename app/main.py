@@ -11,6 +11,11 @@ if str(ROOT_DIR) not in sys.path:
 if str(ROOT_DIR / "packages") not in sys.path:
     sys.path.insert(0, str(ROOT_DIR / "packages"))
 
+from sqlalchemy import text
+
+from app.cache import asset_cache
+from app.routers.assets import create_assets_router
+from db import get_app_engine, is_app_db_configured
 from settings import get_lp_tile_prefix, get_nasa_image_key
 from stays.spatial import load_stays_from_backend, get_top_nearest_stays
 from storage import LocalStorageBackend, StorageBackend, StorageConfig, get_storage_backend
@@ -54,11 +59,23 @@ app.add_middleware(
 if storage_backend.backend_name == "local":
     app.mount("/storage", StaticFiles(directory=str(STATIC_DIR), check_dir=False), name="storage")
 
+app.include_router(create_assets_router(storage_backend))
+
 
 @app.get("/health")
 def health_check():
+    db_status = "unconfigured"
+    if is_app_db_configured():
+        try:
+            with get_app_engine().connect() as conn:
+                conn.execute(text("SELECT 1"))
+            db_status = "ok"
+        except Exception as exc:
+            db_status = f"error: {exc.__class__.__name__}"
     return {
         "status": "ok",
+        "dbStatus": db_status,
+        "cacheStats": asset_cache.stats(),
         "storageBackend": storage_backend.backend_name,
         "publicBaseUrl": storage_backend.public_url("health-check").rsplit("/health-check", 1)[0],
         "storagePath": str(STATIC_DIR),
@@ -68,8 +85,8 @@ def health_check():
 
 @app.get("/api/satellite/meta")
 def get_satellite_meta():
-    """Returns the latest production satellite metadata."""
-    data = storage_backend.get_json("public", "satellite/latest_meta.json")
+    """Returns the latest production satellite (cloud) metadata."""
+    data = storage_backend.get_json("public", "cloud/latest_meta.json")
     if data is None:
         raise HTTPException(status_code=404, detail="Production satellite metadata not yet published.")
     return data
@@ -77,8 +94,8 @@ def get_satellite_meta():
 
 @app.get("/api/test/satellite/meta")
 def get_test_satellite_meta():
-    """Returns the latest test/mock satellite metadata."""
-    data = storage_backend.get_json("public", "test/satellite/latest_meta.json")
+    """Returns the latest test/mock satellite (cloud) metadata."""
+    data = storage_backend.get_json("public", "test/cloud/latest_meta.json")
     if data is None:
         raise HTTPException(status_code=404, detail="Test satellite metadata not yet published.")
     return data
@@ -87,10 +104,10 @@ def get_test_satellite_meta():
 @app.get("/api/satellite/manifests/{date_str}")
 def get_day_manifest(date_str: str, test: bool = False):
     """
-    Returns day manifest for given date (e.g. '2026-11-23' or '2026/11/23').
+    Returns day manifest for given date (e.g. '2026-11-23', '2026/11/23', or '20261123').
     """
-    clean_date = date_str.replace("-", "/")
-    sub = "test/satellite" if test else "satellite"
+    clean_date = date_str.replace("-", "").replace("/", "")
+    sub = "test/cloud" if test else "cloud"
     data = storage_backend.get_json("public", f"{sub}/manifests/{clean_date}.json")
     if data is None:
         raise HTTPException(status_code=404, detail=f"Manifest for {date_str} not found.")
@@ -121,11 +138,11 @@ def get_stay_detail_api(stay_id: str):
 @app.get("/api/layers/config")
 def get_layers_config_api():
     """Returns serving URLs/paths and bounds for map overlay layers."""
-    has_prod_meta = storage_backend.exists("public", "satellite/latest_meta.json")
+    has_prod_meta = storage_backend.exists("public", "cloud/latest_meta.json")
     sat_meta_key = (
-        "satellite/latest_meta.json"
+        "cloud/latest_meta.json"
         if has_prod_meta
-        else "test/satellite/latest_meta.json"
+        else "test/cloud/latest_meta.json"
     )
     tile_prefix = get_lp_tile_prefix()
     tile_manifest_url = storage_backend.public_url(f"{tile_prefix}/tiles_manifest.json")

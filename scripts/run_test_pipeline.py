@@ -31,13 +31,13 @@ def main():
         "--data-root",
         type=str,
         default=str(Path(__file__).resolve().parent.parent / "local_storage"),
-        help="Root storage directory (contains raw and public)",
+        help="Root storage directory (contains raw, public, and private)",
     )
     parser.add_argument(
         "--namespace",
         type=str,
-        default="test/satellite",
-        help="Sub-namespace (default: test/satellite)",
+        default="test/cloud",
+        help="Sub-namespace (default: test/cloud)",
     )
     args = parser.parse_args()
 

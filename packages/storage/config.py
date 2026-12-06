@@ -24,6 +24,7 @@ class StorageConfig:
     s3_secret_access_key: str = ""
     s3_raw_bucket: str = "starlight-raw"
     s3_public_bucket: str = "starlight-public"
+    s3_private_bucket: str = "starlight-private"
     s3_public_base_url: str = ""
     s3_addressing_style: str = "path"  # "path" (MinIO/R2 safe) | "virtual" | "auto"
 
@@ -53,6 +54,7 @@ class StorageConfig:
             s3_secret_access_key=os.getenv("S3_SECRET_ACCESS_KEY", "").strip(),
             s3_raw_bucket=os.getenv("S3_RAW_BUCKET", "starlight-raw").strip(),
             s3_public_bucket=public_bucket,
+            s3_private_bucket=os.getenv("S3_PRIVATE_BUCKET", "starlight-private").strip(),
             s3_public_base_url=public_base_url,
             s3_addressing_style=os.getenv("S3_ADDRESSING_STYLE", "path").strip().lower() or "path",
         )

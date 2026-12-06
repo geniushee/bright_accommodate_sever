@@ -74,8 +74,8 @@ class _FakeS3Client:
 
 
 def test_normalize_key_rejects_traversal():
-    assert normalize_key("/satellite/frames/1340.png") == "satellite/frames/1340.png"
-    assert normalize_key("tiles\\tile_35_120.png") == "tiles/tile_35_120.png"
+    assert normalize_key("/cloud/20261205/1340.png") == "cloud/20261205/1340.png"
+    assert normalize_key("lightpollution\\2025_tile_35_120.png") == "lightpollution/2025_tile_35_120.png"
     with pytest.raises(ValueError):
         normalize_key("../secret.txt")
 
@@ -84,14 +84,16 @@ def test_storage_config_from_env_minio_and_r2(monkeypatch):
     monkeypatch.setenv("STORAGE_BACKEND", "s3")
     monkeypatch.setenv("S3_ENDPOINT_URL", "http://minio:9000")
     monkeypatch.setenv("S3_REGION", "us-east-1")
-    monkeypatch.setenv("S3_ACCESS_KEY_ID", "minioadmin")
-    monkeypatch.setenv("S3_SECRET_ACCESS_KEY", "minioadmin")
+    monkeypatch.setenv("S3_ACCESS_KEY_ID", "test-access-key")
+    monkeypatch.setenv("S3_SECRET_ACCESS_KEY", "test-secret-key")
     monkeypatch.setenv("S3_RAW_BUCKET", "starlight-raw")
     monkeypatch.setenv("S3_PUBLIC_BUCKET", "starlight-public")
+    monkeypatch.setenv("S3_PRIVATE_BUCKET", "starlight-private")
     monkeypatch.delenv("S3_PUBLIC_BASE_URL", raising=False)
 
     cfg = StorageConfig.from_env()
     assert cfg.backend == "s3"
+    assert cfg.s3_private_bucket == "starlight-private"
     assert cfg.s3_public_base_url == "http://minio:9000/starlight-public"
 
     # Cloudflare R2 style
@@ -106,18 +108,25 @@ def test_storage_config_from_env_minio_and_r2(monkeypatch):
 def test_local_storage_backend_roundtrip(tmp_path: Path):
     backend = LocalStorageBackend(data_root=tmp_path, url_prefix="/storage")
     assert backend.backend_name == "local"
+    assert (tmp_path / "raw").is_dir()
+    assert (tmp_path / "public").is_dir()
+    assert (tmp_path / "private").is_dir()
 
-    url = backend.put_bytes("public", "nasa/test.png", b"\x89PNG\r\n\x1a\n123")
-    assert url == "/storage/nasa/test.png"
-    assert backend.exists("public", "nasa/test.png")
-    assert backend.get_bytes("public", "nasa/test.png") == b"\x89PNG\r\n\x1a\n123"
+    url = backend.put_bytes("public", "viirs/202501_tile_030_120.png", b"\x89PNG\r\n\x1a\n123")
+    assert url == "/storage/viirs/202501_tile_030_120.png"
+    assert backend.exists("public", "viirs/202501_tile_030_120.png")
+    assert backend.get_bytes("public", "viirs/202501_tile_030_120.png") == b"\x89PNG\r\n\x1a\n123"
+
+    priv_path = backend.put_bytes("private", "internal/secret.bin", b"private-payload")
+    assert priv_path == str((tmp_path / "private" / "internal" / "secret.bin").resolve())
+    assert backend.get_bytes("private", "internal/secret.bin") == b"private-payload"
 
     backend.put_json("public", "stays/sample.json", [{"id": "1"}])
     assert backend.get_json("public", "stays/sample.json") == [{"id": "1"}]
 
-    backend.delete("public", "nasa/test.png")
-    assert not backend.exists("public", "nasa/test.png")
-    assert backend.get_bytes("public", "nasa/test.png") is None
+    backend.delete("public", "viirs/202501_tile_030_120.png")
+    assert not backend.exists("public", "viirs/202501_tile_030_120.png")
+    assert backend.get_bytes("public", "viirs/202501_tile_030_120.png") is None
 
 
 def test_s3_storage_backend_routing_and_headers():
@@ -127,28 +136,33 @@ def test_s3_storage_backend_routing_and_headers():
         s3_endpoint_url="http://localhost:9000",
         s3_raw_bucket="starlight-raw",
         s3_public_bucket="starlight-public",
+        s3_private_bucket="starlight-private",
         s3_public_base_url="http://localhost:9000/starlight-public",
     )
     backend = S3StorageBackend(cfg, client=fake_client)
 
-    raw_uri = backend.put_bytes("raw", "satellite/2026/12/05/0300.png", b"raw-bytes")
-    assert raw_uri == "s3://starlight-raw/satellite/2026/12/05/0300.png"
-    assert ("starlight-raw", "satellite/2026/12/05/0300.png") in fake_client.objects
+    raw_uri = backend.put_bytes("raw", "cloud/20261205/0300.png", b"raw-bytes")
+    assert raw_uri == "s3://starlight-raw/cloud/20261205/0300.png"
+    assert ("starlight-raw", "cloud/20261205/0300.png") in fake_client.objects
+
+    priv_uri = backend.put_bytes("private", "internal/report.json", b"{}")
+    assert priv_uri == "s3://starlight-private/internal/report.json"
+    assert ("starlight-private", "internal/report.json") in fake_client.objects
 
     pub_url = backend.put_bytes(
         "public",
-        "tiles/tile_35_120.png",
+        "lightpollution/2025_tile_35_120.png",
         b"png-bytes",
         cache_control=CACHE_CONTROL_IMMUTABLE,
     )
-    assert pub_url == "http://localhost:9000/starlight-public/tiles/tile_35_120.png"
-    stored = fake_client.objects[("starlight-public", "tiles/tile_35_120.png")]
+    assert pub_url == "http://localhost:9000/starlight-public/lightpollution/2025_tile_35_120.png"
+    stored = fake_client.objects[("starlight-public", "lightpollution/2025_tile_35_120.png")]
     assert stored["ContentType"] == "image/png"
     assert stored["CacheControl"] == CACHE_CONTROL_IMMUTABLE
 
-    assert backend.exists("public", "tiles/tile_35_120.png")
-    assert not backend.exists("public", "tiles/missing.png")
-    assert backend.get_bytes("public", "tiles/missing.png") is None
+    assert backend.exists("public", "lightpollution/2025_tile_35_120.png")
+    assert not backend.exists("public", "lightpollution/missing.png")
+    assert backend.get_bytes("public", "lightpollution/missing.png") is None
 
 
 def test_s3_and_local_streaming_file_transfer(tmp_path: Path):
@@ -157,11 +171,11 @@ def test_s3_and_local_streaming_file_transfer(tmp_path: Path):
 
     # Local backend streaming upload/download
     local_backend = LocalStorageBackend(data_root=tmp_path / "store")
-    local_backend.upload_file("raw", "light_pollution/large.h5", src)
+    local_backend.upload_file("raw", "viirs/large.h5", src)
     dst_local = tmp_path / "out_local.h5"
-    assert local_backend.download_to_file("raw", "light_pollution/large.h5", dst_local) is True
+    assert local_backend.download_to_file("raw", "viirs/large.h5", dst_local) is True
     assert dst_local.read_bytes() == src.read_bytes()
-    assert local_backend.download_to_file("raw", "light_pollution/missing.h5", tmp_path / "nope.h5") is False
+    assert local_backend.download_to_file("raw", "viirs/missing.h5", tmp_path / "nope.h5") is False
 
     # S3 backend streaming upload_file / download_to_file
     fake_client = _FakeS3Client()
@@ -170,15 +184,16 @@ def test_s3_and_local_streaming_file_transfer(tmp_path: Path):
         s3_endpoint_url="http://localhost:9000",
         s3_raw_bucket="starlight-raw",
         s3_public_bucket="starlight-public",
+        s3_private_bucket="starlight-private",
         s3_public_base_url="http://localhost:9000/starlight-public",
     )
     s3_backend = S3StorageBackend(cfg, client=fake_client)
-    uri = s3_backend.upload_file("raw", "light_pollution/large.h5", src, content_type="application/x-hdf5")
-    assert uri == "s3://starlight-raw/light_pollution/large.h5"
+    uri = s3_backend.upload_file("raw", "viirs/large.h5", src, content_type="application/x-hdf5")
+    assert uri == "s3://starlight-raw/viirs/large.h5"
     dst_s3 = tmp_path / "out_s3.h5"
-    assert s3_backend.download_to_file("raw", "light_pollution/large.h5", dst_s3) is True
+    assert s3_backend.download_to_file("raw", "viirs/large.h5", dst_s3) is True
     assert dst_s3.read_bytes() == src.read_bytes()
-    assert s3_backend.download_to_file("raw", "light_pollution/missing.h5", tmp_path / "nope2.h5") is False
+    assert s3_backend.download_to_file("raw", "viirs/missing.h5", tmp_path / "nope2.h5") is False
 
 
 def test_satellite_storage_with_s3_backend_and_pointer_protection():
@@ -188,6 +203,7 @@ def test_satellite_storage_with_s3_backend_and_pointer_protection():
         s3_endpoint_url="http://localhost:9000",
         s3_raw_bucket="starlight-raw",
         s3_public_bucket="starlight-public",
+        s3_private_bucket="starlight-private",
         s3_public_base_url="https://cdn.starlight.example",
     )
     s3_backend = S3StorageBackend(cfg, client=fake_client)
@@ -197,22 +213,25 @@ def test_satellite_storage_with_s3_backend_and_pointer_protection():
     t_newer = datetime(2026, 12, 5, 3, 50, tzinfo=timezone.utc)
     t_older = datetime(2026, 12, 5, 3, 40, tzinfo=timezone.utc)
 
-    raw_ref = sat_storage.save_raw_frame(b"raw-gk2a", t_newer, sub_namespace="satellite")
-    assert raw_ref == "s3://starlight-raw/satellite/2026/12/05/0350.png"
+    raw_ref = sat_storage.save_raw_frame(b"raw-gk2a", t_newer, sub_namespace="cloud")
+    assert raw_ref == "s3://starlight-raw/cloud/20261205/0350.png"
 
     res_newer = sat_storage.save_public_frame(
         img=img,
         observed_at=t_newer,
-        sub_namespace="satellite",
+        sub_namespace="cloud",
         bounds=KO_BOUNDS,
         is_mock=False,
     )
     assert res_newer["isLatest"] is True
-    assert res_newer["imagePath"] == "https://cdn.starlight.example/satellite/frames/2026/12/05/0350.png"
+    assert res_newer["imagePath"] == "https://cdn.starlight.example/cloud/20261205/0350.png"
+
+    # Verify tiled naming helper (hhmi24_tile_xxx_yyy.png)
+    assert sat_storage.get_frame_subpath(t_newer, tile_x="030", tile_y="120") == "20261205/0350_tile_030_120.png"
 
     # Verify Cache-Control on immutable frame vs mutable latest_meta.json
-    frame_obj = fake_client.objects[("starlight-public", "satellite/frames/2026/12/05/0350.png")]
-    meta_obj = fake_client.objects[("starlight-public", "satellite/latest_meta.json")]
+    frame_obj = fake_client.objects[("starlight-public", "cloud/20261205/0350.png")]
+    meta_obj = fake_client.objects[("starlight-public", "cloud/latest_meta.json")]
     assert frame_obj["CacheControl"] == CACHE_CONTROL_IMMUTABLE
     assert meta_obj["CacheControl"] == CACHE_CONTROL_MUTABLE
 
@@ -220,16 +239,16 @@ def test_satellite_storage_with_s3_backend_and_pointer_protection():
     res_older = sat_storage.save_public_frame(
         img=img,
         observed_at=t_older,
-        sub_namespace="satellite",
+        sub_namespace="cloud",
         bounds=KO_BOUNDS,
         is_mock=False,
     )
     assert res_older["isLatest"] is False
 
-    latest_meta = s3_backend.get_json("public", "satellite/latest_meta.json")
+    latest_meta = s3_backend.get_json("public", "cloud/latest_meta.json")
     assert latest_meta["observedAt"] == "2026-12-05T03:50:00Z"
 
-    manifest = s3_backend.get_json("public", "satellite/manifests/2026/12/05.json")
+    manifest = s3_backend.get_json("public", "cloud/manifests/20261205.json")
     assert manifest["count"] == 2
     assert [f["observedAt"] for f in manifest["frames"]] == [
         "2026-12-05T03:40:00Z",
@@ -247,15 +266,16 @@ def test_fastapi_endpoints_with_s3_backend(monkeypatch):
         s3_endpoint_url="http://localhost:9000",
         s3_raw_bucket="starlight-raw",
         s3_public_bucket="starlight-public",
+        s3_private_bucket="starlight-private",
         s3_public_base_url="http://localhost:9000/starlight-public",
     )
     s3_backend = S3StorageBackend(cfg, client=fake_client)
     s3_backend.put_json(
         "public",
-        "satellite/latest_meta.json",
+        "cloud/latest_meta.json",
         {
             "observedAt": "2026-12-05T03:50:00Z",
-            "imagePath": "http://localhost:9000/starlight-public/satellite/frames/2026/12/05/0350.png",
+            "imagePath": "http://localhost:9000/starlight-public/cloud/20261205/0350.png",
             "isMock": False,
         },
     )
@@ -276,6 +296,7 @@ def test_fastapi_endpoints_with_s3_backend(monkeypatch):
     )
 
     monkeypatch.setattr(main_mod, "storage_backend", s3_backend)
+    monkeypatch.delenv("LP_TILE_PREFIX", raising=False)
     client = TestClient(main_mod.app)
 
     r_health = client.get("/health")
@@ -286,8 +307,8 @@ def test_fastapi_endpoints_with_s3_backend(monkeypatch):
     r_layers = client.get("/api/layers/config")
     assert r_layers.status_code == 200
     layers = r_layers.json()
-    assert layers["satellite"]["metaPath"] == "http://localhost:9000/starlight-public/satellite/latest_meta.json"
-    assert layers["viirs"]["tileBasePath"] == "http://localhost:9000/starlight-public/tiles"
+    assert layers["satellite"]["metaPath"] == "http://localhost:9000/starlight-public/cloud/latest_meta.json"
+    assert layers["viirs"]["tileBasePath"] == "http://localhost:9000/starlight-public/lightpollution"
 
     r_meta = client.get("/api/satellite/meta")
     assert r_meta.status_code == 200

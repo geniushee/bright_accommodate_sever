@@ -31,12 +31,50 @@ def get_http_user_agent() -> str:
 
 
 # KMA Satellite (GK2A)
+def get_kma_service_key() -> str:
+    return get_env("KMA_SERVICE_KEY", "")
+
+
 def get_kma_api_endpoint() -> str:
     return get_required_env("KMA_API_ENDPOINT")
 
 
 def get_kma_repo_base_url() -> str:
     return get_required_env("KMA_REPO_BASE_URL").rstrip("/")
+
+
+def get_gk2a_default_area() -> str:
+    return get_env("GK2A_DEFAULT_AREA", "ea").lower()
+
+
+def get_gk2a_data_type() -> str:
+    return get_env("GK2A_DATA_TYPE", "ir105").lower()
+
+
+def get_gk2a_namespace() -> str:
+    return get_env("GK2A_NAMESPACE", "cloud").strip("/")
+
+
+def get_gk2a_tile_size() -> int:
+    return get_env_int("GK2A_TILE_SIZE", 10)
+
+
+def get_gk2a_tile_bounds() -> tuple[int, int, int, int]:
+    """
+    Default geographic bounds for GK2A service tiling.
+    Matches VIIRS VNP46A3 East Asia bounds (lat 20..50, lon 100..150) by default.
+    """
+    v_lat_min, v_lat_max, v_lon_min, v_lon_max = get_vnp46a3_bounds()
+    return (
+        get_env_int("GK2A_TILE_LAT_MIN", v_lat_min),
+        get_env_int("GK2A_TILE_LAT_MAX", v_lat_max),
+        get_env_int("GK2A_TILE_LON_MIN", v_lon_min),
+        get_env_int("GK2A_TILE_LON_MAX", v_lon_max),
+    )
+
+
+def get_gk2a_tile_width() -> int:
+    return get_env_int("GK2A_TILE_WIDTH", 512)
 
 
 # TourAPI (KorService2)
@@ -67,7 +105,7 @@ def get_lp_bounds() -> tuple[int, int, int, int]:
 
 
 def get_lp_tile_prefix() -> str:
-    return get_env("LP_TILE_PREFIX", "tiles").strip("/")
+    return get_env("LP_TILE_PREFIX", "lightpollution").strip("/")
 
 
 # NASA Black Marble H5
@@ -76,11 +114,63 @@ def get_nasa_h5_filename() -> str:
 
 
 def get_nasa_image_key() -> str:
-    return get_env("NASA_IMAGE_KEY", "nasa/nasa_viirs_2025_korea.png").lstrip("/")
+    return get_env("NASA_IMAGE_KEY", "viirs/202501_tile_030_120.png").lstrip("/")
 
 
 def get_nasa_meta_key() -> str:
-    return get_env("NASA_META_KEY", "nasa/nasa_viirs_2025_korea_meta.json").lstrip("/")
+    return get_env("NASA_META_KEY", "viirs/202501_meta.json").lstrip("/")
+
+
+# NASA LAADS DAAC API v2 (VNP46A3)
+def get_laads_api_base_url() -> str:
+    return get_required_env("LAADS_API_BASE_URL").rstrip("/")
+
+
+def get_laads_api_token() -> str:
+    token = (
+        get_env("NASA_EARTHDATA_TOKEN")
+        or get_env("LAADS_API_TOKEN")
+        or get_env("EARTHDATA_TOKEN")
+    )
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    if not token:
+        raise RuntimeError(
+            "Required environment variable 'NASA_EARTHDATA_TOKEN' "
+            "(or 'LAADS_API_TOKEN' / 'EARTHDATA_TOKEN') is not set."
+        )
+    return token
+
+
+def get_vnp46a3_product() -> str:
+    return get_env("VNP46A3_PRODUCT", "VNP46A3")
+
+
+def get_vnp46a3_archive_set() -> str:
+    return get_env("VNP46A3_ARCHIVE_SET", "5200")
+
+
+def get_vnp46a3_default_year() -> int:
+    return get_env_int("VNP46A3_DEFAULT_YEAR", 2025)
+
+
+def get_vnp46a3_default_month() -> int | None:
+    raw = get_env("VNP46A3_DEFAULT_MONTH")
+    return int(raw) if raw else None
+
+
+def get_vnp46a3_bounds() -> tuple[int, int, int, int]:
+    """Default geographic bounds for VNP46A3 collection (East Asia: lat 20..50, lon 100..150)."""
+    return (
+        get_env_int("VNP46A3_LAT_MIN", 20),
+        get_env_int("VNP46A3_LAT_MAX", 50),
+        get_env_int("VNP46A3_LON_MIN", 100),
+        get_env_int("VNP46A3_LON_MAX", 150),
+    )
+
+
+def get_vnp46a3_raw_prefix() -> str:
+    return get_env("VNP46A3_RAW_PREFIX", "viirs").strip("/")
 
 
 # Stays

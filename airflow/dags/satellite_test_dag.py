@@ -2,7 +2,7 @@
 Airflow DAG: Satellite Mock Test DAG (satellite_test_dag)
 - Manual trigger (schedule_interval=None)
 - Reuses mock satellite generation logic from fetch_kma_satellite.py
-- Publishes to public/test/satellite/ with isMock=True
+- Publishes to public/test/cloud/ with isMock=True
 - Deduplicates frames for the same observation time
 - Propagates exceptions so Airflow records failures cleanly
 - Separates generation and storage/publishing phases
@@ -91,13 +91,13 @@ def publish_frame_task(**context) -> dict:
 
     storage = SatelliteStorage.from_env()
 
-    print(f"[Satellite Test DAG] Phase 2: Publishing to public/test/satellite for {obs_iso}")
+    print(f"[Satellite Test DAG] Phase 2: Publishing to public/test/cloud for {obs_iso}")
     publish_result = publish_frame(
         storage=storage,
         img=img,
         observed_at=obs_time,
         is_mock=True,
-        sub_namespace="test/satellite",
+        sub_namespace="test/cloud",
         bounds=KO_BOUNDS,
     )
 
@@ -121,7 +121,7 @@ default_args = {
 with DAG(
     dag_id="satellite_test_dag",
     default_args=default_args,
-    description="Test DAG generating and publishing mock GK2A satellite imagery to public/test/satellite/",
+    description="Test DAG generating and publishing mock GK2A satellite imagery to public/test/cloud/",
     schedule_interval=None,  # Manual trigger
     start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
     catchup=False,
