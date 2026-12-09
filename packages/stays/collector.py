@@ -1,7 +1,9 @@
 """
-TourAPI (KorService2) accommodation collector & Bortle <= 5 raster filter.
-Reads world light pollution PNG from raw storage (MinIO / Cloudflare R2 / local)
-and publishes refined JSON to public storage via packages.storage.StorageBackend.
+TourAPI (KorService2) nationwide accommodation collector & light pollution Bortle evaluator.
+Reads world/asia light pollution PNG from raw storage (MinIO / Cloudflare R2 / local),
+evaluates each stay's (lat, lon) pixel to lpValue (0..15) and Bortle scale (1..9),
+sorts ascending by (bortle, lpValue), attaches Naver Map landing URLs,
+and publishes to PostgreSQL (stays) and public object storage.
 """
 
 from __future__ import annotations
@@ -18,9 +20,13 @@ from PIL import Image
 try:
     from settings import (
         get_http_user_agent,
+        get_stays_area_codes,
+        get_stays_max_bortle,
         get_stays_object_key,
+        get_stays_target_limit,
         get_tour_api_base_url,
     )
+    from stays.naver_map import build_naver_map_urls
     from storage import (
         CACHE_CONTROL_MUTABLE,
         LocalStorageBackend,
@@ -33,15 +39,40 @@ except ImportError:
         sys.path.insert(0, _packages_dir)
     from settings import (
         get_http_user_agent,
+        get_stays_area_codes,
+        get_stays_max_bortle,
         get_stays_object_key,
+        get_stays_target_limit,
         get_tour_api_base_url,
     )
+    from stays.naver_map import build_naver_map_urls
     from storage import (
         CACHE_CONTROL_MUTABLE,
         LocalStorageBackend,
         StorageBackend,
         get_storage_backend,
     )
+
+# Nationwide 17 administrative area codes for TourAPI KorService2
+ALL_TOUR_AREAS: list[tuple[int, str]] = [
+    (1, "서울특별시"),
+    (2, "인천광역시"),
+    (3, "대전광역시"),
+    (4, "대구광역시"),
+    (5, "광주광역시"),
+    (6, "부산광역시"),
+    (7, "울산광역시"),
+    (8, "세종특별자치시"),
+    (31, "경기도"),
+    (32, "강원특별자치도"),
+    (33, "충청북도"),
+    (34, "충청남도"),
+    (35, "경상북도"),
+    (36, "경상남도"),
+    (37, "전북특별자치도"),
+    (38, "전라남도"),
+    (39, "제주특별자치도"),
+]
 
 # Canonical David Lorenz Light Pollution Atlas RGB -> ordered brightness level (0..15)
 LORENZ_RGB_LEVEL: dict[tuple[int, int, int], int] = {
@@ -90,7 +121,9 @@ def _value_to_bortle(val: int) -> tuple[int, str]:
         return 6, "Bortle 6 (밝은 교외 밤하늘)"
     if val in (12, 13):
         return 7, "Bortle 7 (도시/교외 전환)"
-    return 8, "Bortle 8~9 (도심 중심부)"
+    if val == 14:
+        return 8, "Bortle 8 (도심 밤하늘)"
+    return 9, "Bortle 9 (도심 중심부)"
 
 
 def _classify_region_tag(addr: str) -> str:
@@ -110,17 +143,26 @@ def _classify_region_tag(addr: str) -> str:
         ("봉화", "백두대간수목원권"),
         ("단양", "소백산천문대권"),
         ("제천", "월악산 청정권"),
+        ("제주", "제주 별빛권"),
+        ("서귀포", "한라산/서귀포권"),
+        ("가평", "가평/화악산권"),
+        ("양평", "중미산천문대권"),
+        ("무주", "덕유산 청정권"),
+        ("남원", "지리산 청정권"),
+        ("산청", "지리산/산청권"),
+        ("합천", "황매산 별빛권"),
     ]
     for kw, tag in mapping:
         if kw in addr:
             return tag
-    return "청정 산간"
+    tokens = addr.split()
+    return tokens[0] if tokens else "기타 지역"
 
 
 def _fetch_tour_json(endpoint: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     url = f"{endpoint}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"User-Agent": get_http_user_agent()})
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    with urllib.request.urlopen(req, timeout=15) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     items = data.get("response", {}).get("body", {}).get("items", "")
     if isinstance(items, dict):
@@ -193,10 +235,14 @@ def _load_raster_lookup(
 def collect_and_publish_stays(
     service_key: str,
     data_root: str | Path | None = None,
-    target_limit: int = 100,
+    target_limit: int | None = None,
     year: int = 2025,
     raw_key: str | None = None,
     backend: StorageBackend | None = None,
+    max_bortle: int | None = None,
+    area_codes: list[int] | None = None,
+    page_size: int = 100,
+    max_pages_per_area: int = 50,
 ) -> dict[str, Any]:
     if not service_key:
         raise RuntimeError("TOUR_API_KEY is required to collect stays from KorService2.")
@@ -208,55 +254,51 @@ def collect_and_publish_stays(
     else:
         store = get_storage_backend()
 
+    resolved_limit = get_stays_target_limit() if target_limit is None else int(target_limit)
+    resolved_max_bortle = get_stays_max_bortle() if max_bortle is None else max(1, min(9, int(max_bortle)))
+
+    if area_codes is not None:
+        resolved_areas = [int(c) for c in area_codes]
+    else:
+        env_areas = get_stays_area_codes()
+        resolved_areas = env_areas if env_areas else [code for code, _ in ALL_TOUR_AREAS]
+
     get_lp_value, raster_key = _load_raster_lookup(store=store, year=year, raw_key=raw_key)
 
     base_url = get_tour_api_base_url()
-    target_areas = [(32, "강원특별자치도"), (35, "경상북도"), (33, "충청북도")]
-    keywords = ["캠핑", "펜션", "야영", "글램핑", "휴양림"]
-
     all_items: dict[str, dict[str, Any]] = {}
-    for area_code, _ in target_areas:
-        for page in range(1, 4):
+
+    for area_code in resolved_areas:
+        for page in range(1, max_pages_per_area + 1):
             try:
-                for it in _fetch_tour_json(
+                page_items = _fetch_tour_json(
                     f"{base_url}/searchStay2",
                     {
                         "serviceKey": service_key,
-                        "numOfRows": 50,
+                        "numOfRows": page_size,
                         "pageNo": page,
                         "MobileOS": "ETC",
                         "MobileApp": "StarlightStay",
                         "_type": "json",
                         "areaCode": area_code,
                     },
-                ):
-                    all_items[str(it["contentid"])] = it
+                )
             except Exception:
-                continue
+                break
 
-        for kw in keywords:
-            try:
-                for it in _fetch_tour_json(
-                    f"{base_url}/searchKeyword2",
-                    {
-                        "serviceKey": service_key,
-                        "numOfRows": 40,
-                        "pageNo": 1,
-                        "MobileOS": "ETC",
-                        "MobileApp": "StarlightStay",
-                        "_type": "json",
-                        "areaCode": area_code,
-                        "keyword": kw,
-                    },
-                ):
-                    all_items[str(it["contentid"])] = it
-            except Exception:
-                continue
+            if not page_items:
+                break
+
+            for it in page_items:
+                all_items[str(it["contentid"])] = it
+
+            if len(page_items) < page_size:
+                break
 
     if not all_items:
         raise RuntimeError("No accommodation items fetched from TourAPI.")
 
-    bortle5_stays: list[dict[str, Any]] = []
+    evaluated_stays: list[dict[str, Any]] = []
     for it in all_items.values():
         try:
             lat = float(it["mapy"])
@@ -264,45 +306,57 @@ def collect_and_publish_stays(
         except (KeyError, TypeError, ValueError):
             continue
 
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0) or (lat == 0.0 and lon == 0.0):
+            continue
+
+        title = str(it.get("title", "")).strip()
+        if not title:
+            continue
+
         addr = str(it.get("addr1", "")).strip()
-        if any(city in addr for city in ("속초시", "포항시 남구", "강릉시 교동")):
-            continue
-
         lp_val = get_lp_value(lat, lon)
-        bortle_rank, bortle_name = _value_to_bortle(lp_val)
-        if bortle_rank <= 5:
-            bortle5_stays.append(
-                {
-                    "id": str(it.get("contentid")),
-                    "title": str(it.get("title", "")).strip(),
-                    "addr1": addr,
-                    "addr2": str(it.get("addr2", "")).strip(),
-                    "tel": str(it.get("tel", "")).strip(),
-                    "firstimage": it.get("firstimage", "") or it.get("firstimage2", ""),
-                    "lat": round(lat, 6),
-                    "lon": round(lon, 6),
-                    "lpValue": lp_val,
-                    "bortle": bortle_rank,
-                    "bortleName": bortle_name,
-                    "regionTag": _classify_region_tag(addr),
-                    "areacode": str(it.get("areacode", "")),
-                    "sigungucode": str(it.get("sigungucode", "")),
-                }
-            )
+        bortle_grade, bortle_name = _value_to_bortle(lp_val)
 
-    seen_titles: set[str] = set()
-    unique_candidates: list[dict[str, Any]] = []
-    for s in bortle5_stays:
-        base_title = s["title"].split("(")[0].strip()
-        if base_title in seen_titles:
+        if bortle_grade > resolved_max_bortle:
             continue
-        seen_titles.add(base_title)
-        unique_candidates.append(s)
 
-    unique_candidates.sort(
-        key=lambda x: (0 if x["firstimage"] else 1, x["bortle"], x["lpValue"], x["title"])
-    )
-    selected = unique_candidates[: min(target_limit, len(unique_candidates))]
+        rounded_lat = round(lat, 6)
+        rounded_lon = round(lon, 6)
+        naver_urls = build_naver_map_urls(
+            title=title,
+            lat=rounded_lat,
+            lon=rounded_lon,
+            addr1=addr,
+        )
+
+        evaluated_stays.append(
+            {
+                "id": str(it.get("contentid")),
+                "title": title,
+                "addr1": addr,
+                "addr2": str(it.get("addr2", "")).strip(),
+                "tel": str(it.get("tel", "")).strip(),
+                "firstimage": it.get("firstimage", "") or it.get("firstimage2", ""),
+                "lat": rounded_lat,
+                "lon": rounded_lon,
+                "lpValue": lp_val,
+                "bortle": bortle_grade,
+                "bortleName": bortle_name,
+                "regionTag": _classify_region_tag(addr),
+                "areacode": str(it.get("areacode", "")),
+                "sigungucode": str(it.get("sigungucode", "")),
+                "naverMapUrl": naver_urls["naverMapUrl"],
+                "naverMapAppUrl": naver_urls["naverMapAppUrl"],
+            }
+        )
+
+    # Pure Bortle ascending order (bortle ASC, lpValue ASC, title ASC, id ASC)
+    evaluated_stays.sort(key=lambda x: (x["bortle"], x["lpValue"], x["title"], x["id"]))
+
+    if resolved_limit > 0:
+        selected = evaluated_stays[: min(resolved_limit, len(evaluated_stays))]
+    else:
+        selected = evaluated_stays
 
     output_key = get_stays_object_key()
     output_url = store.put_json(
@@ -312,10 +366,18 @@ def collect_and_publish_stays(
         cache_control=CACHE_CONTROL_MUTABLE,
     )
 
+    from db.repository import sync_stays_list, try_sync_to_db
+
+    db_sync = try_sync_to_db(sync_stays_list, selected, lp_eval_year=year)
+
     return {
         "backend": store.backend_name,
         "rasterKey": raster_key,
+        "fetchedRawCount": len(all_items),
         "count": len(selected),
+        "maxBortle": resolved_max_bortle,
+        "areaCount": len(resolved_areas),
         "outputKey": output_key,
         "outputUrl": output_url,
+        "dbSync": db_sync,
     }

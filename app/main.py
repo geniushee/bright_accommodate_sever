@@ -15,9 +15,10 @@ from sqlalchemy import text
 
 from app.cache import asset_cache
 from app.routers.assets import create_assets_router
+from app.routers.observations import create_observations_router
+from app.routers.stays import create_stays_router
 from db import get_app_engine, is_app_db_configured
 from settings import get_lp_tile_prefix, get_nasa_image_key
-from stays.spatial import load_stays_from_backend, get_top_nearest_stays
 from storage import LocalStorageBackend, StorageBackend, StorageConfig, get_storage_backend
 
 # Storage directory config for local StaticFiles mount (used only when STORAGE_BACKEND=local)
@@ -60,6 +61,8 @@ if storage_backend.backend_name == "local":
     app.mount("/storage", StaticFiles(directory=str(STATIC_DIR), check_dir=False), name="storage")
 
 app.include_router(create_assets_router(storage_backend))
+app.include_router(create_stays_router(storage_backend))
+app.include_router(create_observations_router(storage_backend))
 
 
 @app.get("/health")
@@ -112,27 +115,6 @@ def get_day_manifest(date_str: str, test: bool = False):
     if data is None:
         raise HTTPException(status_code=404, detail=f"Manifest for {date_str} not found.")
     return data
-
-
-@app.get("/api/stays/nearby")
-def get_nearby_stays_api(
-    lat: float = Query(..., description="Center latitude"),
-    lon: float = Query(..., description="Center longitude"),
-    limit: int = Query(10, ge=1, le=50),
-    max_bortle: int = Query(5, ge=1, le=9),
-):
-    """Returns top nearest Bortle <= max_bortle stays around (lat, lon)."""
-    stays = load_stays_from_backend(storage_backend)
-    return get_top_nearest_stays(stays, lat, lon, limit=limit, max_bortle=max_bortle)
-
-
-@app.get("/api/stays/{stay_id}")
-def get_stay_detail_api(stay_id: str):
-    stays = load_stays_from_backend(storage_backend)
-    for s in stays:
-        if str(s.get("id")) == stay_id:
-            return s
-    raise HTTPException(status_code=404, detail=f"Stay {stay_id} not found.")
 
 
 @app.get("/api/layers/config")

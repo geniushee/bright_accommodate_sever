@@ -189,19 +189,28 @@ class Stay(Base):
         CheckConstraint("sky_score >= 0.0 AND sky_score <= 100.0", name="chk_stays_sky_score"),
         Index("idx_stays_eval_bortle", "lp_eval_year", "bortle", "sky_score"),
         Index("idx_stays_bortle_coords", "bortle", "lat", "lon"),
+        Index("idx_stays_bortle_asc_lp_coords", "bortle", "lp_value", "lat", "lon"),
+        Index("idx_stays_coords_bortle", "lat", "lon", "bortle", "lp_value"),
     )
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     external_content_id = Column(String(64), nullable=False, unique=True)
     title = Column(String(255), nullable=False)
     addr1 = Column(Text, nullable=True)
+    addr2 = Column(Text, nullable=True)
+    tel = Column(String(64), nullable=True)
+    first_image = Column(Text, nullable=True)
+    area_code = Column(String(16), nullable=True)
+    sigungu_code = Column(String(16), nullable=True)
     lat = Column(Float, nullable=False)
     lon = Column(Float, nullable=False)
     region_tag = Column(String(64), nullable=True)
     lp_eval_year = Column(Integer, nullable=True)
     lp_value = Column(SmallInteger, nullable=True)
     bortle = Column(SmallInteger, nullable=True)
+    bortle_name = Column(String(64), nullable=True)
     sky_score = Column(Float, nullable=True)
+    naver_place_id = Column(String(64), nullable=True)
     evaluated_at = Column(DateTime(timezone=True), nullable=True)
     updated_at = Column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()

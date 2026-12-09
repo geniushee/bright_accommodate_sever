@@ -28,8 +28,15 @@ def sync_stays_task(**context) -> dict:
 
     service_key = os.getenv("TOUR_API_KEY", "")
     year = int(conf.get("year", 2025))
-    target_limit = int(conf.get("target_limit", 100))
+    target_limit = int(conf["target_limit"]) if "target_limit" in conf else None
+    max_bortle = int(conf["max_bortle"]) if "max_bortle" in conf else None
     raw_key = conf.get("raw_key") or None
+    area_codes_raw = conf.get("area_codes")
+    area_codes = (
+        [int(c) for c in area_codes_raw]
+        if isinstance(area_codes_raw, list)
+        else None
+    )
 
     backend = get_storage_backend()
     return collect_and_publish_stays(
@@ -38,6 +45,8 @@ def sync_stays_task(**context) -> dict:
         year=year,
         raw_key=raw_key,
         backend=backend,
+        max_bortle=max_bortle,
+        area_codes=area_codes,
     )
 
 

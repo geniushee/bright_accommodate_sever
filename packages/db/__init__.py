@@ -21,8 +21,10 @@ from .models import (
     ViirsOverlayMetric,
 )
 from .repository import (
+    compute_sky_score,
     sync_light_pollution_manifest,
     sync_satellite_tiled_frame,
+    sync_stays_list,
     sync_vnp46a3_manifest,
     sync_vnp46a4_meta,
     try_sync_to_db,
@@ -47,9 +49,11 @@ __all__ = [
     "ObservationLog",
     "ObservationLogMedia",
     "ObservationLogCloudAsset",
+    "compute_sky_score",
     "sync_light_pollution_manifest",
     "sync_vnp46a3_manifest",
     "sync_vnp46a4_meta",
     "sync_satellite_tiled_frame",
+    "sync_stays_list",
     "try_sync_to_db",
 ]

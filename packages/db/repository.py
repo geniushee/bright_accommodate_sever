@@ -20,6 +20,7 @@ from .models import (
     LpTileMetric,
     MapImageAsset,
     SatelliteCloudMetric,
+    Stay,
     ViirsOverlayMetric,
 )
 
@@ -542,6 +543,119 @@ def sync_satellite_tiled_frame(
         "layerType": "SATELLITE_CLOUD",
         "observedAt": obs_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+
+
+def compute_sky_score(lp_value: int | None, bortle: int | None) -> float | None:
+    """Compute a 0..100 stargazing sky quality score from lp_value (0..15) or bortle (1..9)."""
+    if lp_value is not None:
+        clamped = max(0, min(15, int(lp_value)))
+        return round((15 - clamped) / 15.0 * 100.0, 1)
+    if bortle is not None:
+        clamped = max(1, min(9, int(bortle)))
+        return round((9 - clamped) / 8.0 * 100.0, 1)
+    return None
+
+
+def sync_stays_list(
+    session: Session,
+    stays: list[dict[str, Any]],
+    *,
+    lp_eval_year: int = 2025,
+) -> dict[str, Any]:
+    """UPSERT refined stays (with light pollution evaluation year/score) into stays table."""
+    now_utc = datetime.now(timezone.utc)
+    upserted = 0
+
+    for item in stays:
+        ext_id = str(item.get("external_content_id") or item.get("id") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not ext_id or not title:
+            continue
+        try:
+            lat = float(item["lat"])
+            lon = float(item["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+
+        raw_lp = item.get("lp_value") if "lp_value" in item else item.get("lpValue")
+        lp_val = max(0, min(15, int(raw_lp))) if raw_lp is not None else None
+        raw_bortle = item.get("bortle")
+        bortle_val = max(1, min(9, int(raw_bortle))) if raw_bortle is not None else None
+        raw_score = item.get("sky_score") if "sky_score" in item else item.get("skyScore")
+        sky_score = (
+            max(0.0, min(100.0, float(raw_score)))
+            if raw_score is not None
+            else compute_sky_score(lp_val, bortle_val)
+        )
+        eval_year = int(item.get("lp_eval_year") or item.get("lpEvalYear") or lp_eval_year)
+        addr1 = item.get("addr1") or None
+        addr2 = item.get("addr2") or None
+        tel = item.get("tel") or None
+        first_image = (
+            item.get("first_image")
+            or item.get("firstImage")
+            or item.get("firstimage")
+            or None
+        )
+        area_code = str(item.get("area_code") or item.get("areaCode") or item.get("areacode") or "").strip() or None
+        sigungu_code = (
+            str(item.get("sigungu_code") or item.get("sigunguCode") or item.get("sigungucode") or "").strip() or None
+        )
+        bortle_name = item.get("bortle_name") or item.get("bortleName") or None
+        naver_place_id = item.get("naver_place_id") or item.get("naverPlaceId") or None
+        region_tag = item.get("region_tag") or item.get("regionTag") or None
+
+        stmt = (
+            pg_insert(Stay)
+            .values(
+                external_content_id=ext_id,
+                title=title,
+                addr1=addr1,
+                addr2=addr2,
+                tel=tel,
+                first_image=first_image,
+                area_code=area_code,
+                sigungu_code=sigungu_code,
+                lat=lat,
+                lon=lon,
+                region_tag=region_tag,
+                lp_eval_year=eval_year,
+                lp_value=lp_val,
+                bortle=bortle_val,
+                bortle_name=bortle_name,
+                sky_score=sky_score,
+                naver_place_id=naver_place_id,
+                evaluated_at=now_utc,
+                updated_at=now_utc,
+            )
+            .on_conflict_do_update(
+                index_elements=["external_content_id"],
+                set_={
+                    "title": title,
+                    "addr1": addr1,
+                    "addr2": addr2,
+                    "tel": tel,
+                    "first_image": first_image,
+                    "area_code": area_code,
+                    "sigungu_code": sigungu_code,
+                    "lat": lat,
+                    "lon": lon,
+                    "region_tag": region_tag,
+                    "lp_eval_year": eval_year,
+                    "lp_value": lp_val,
+                    "bortle": bortle_val,
+                    "bortle_name": bortle_name,
+                    "sky_score": sky_score,
+                    "naver_place_id": naver_place_id if naver_place_id is not None else Stay.naver_place_id,
+                    "evaluated_at": now_utc,
+                    "updated_at": now_utc,
+                },
+            )
+        )
+        session.execute(stmt)
+        upserted += 1
+
+    return {"upsertedStays": upserted, "lpEvalYear": lp_eval_year}
 
 
 def try_sync_to_db(sync_fn: Callable[..., dict[str, Any]], *args: Any, **kwargs: Any) -> dict[str, Any]:

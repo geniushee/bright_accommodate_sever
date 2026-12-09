@@ -21,8 +21,10 @@ from db import (
     session_scope,
     sync_light_pollution_manifest,
     sync_satellite_tiled_frame,
+    sync_stays_list,
     sync_vnp46a3_manifest,
 )
+from settings import get_stays_object_key
 from storage import S3StorageBackend, get_storage_backend
 
 
@@ -56,6 +58,7 @@ def sync_all_from_storage(*, lp_prefixes: list[str] | None = None) -> dict[str, 
         "lightPollution": [],
         "vnp46a3": [],
         "satellite": {"frames": 0, "assets": 0},
+        "stays": None,
     }
 
     with session_scope() as session:
@@ -109,6 +112,12 @@ def sync_all_from_storage(*, lp_prefixes: list[str] | None = None) -> dict[str, 
             )
             summary["satellite"]["frames"] += 1
             summary["satellite"]["assets"] += int(res.get("upsertedAssets", 0))
+
+        # 4. Stays JSON if published
+        stays_key = get_stays_object_key()
+        stays_data = store.get_json("public", stays_key)
+        if isinstance(stays_data, list) and stays_data:
+            summary["stays"] = sync_stays_list(session, stays_data)
 
     return summary
 

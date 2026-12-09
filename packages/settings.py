@@ -179,7 +179,30 @@ def get_stays_object_key() -> str:
 
 
 def get_stays_target_limit() -> int:
-    return get_env_int("STAYS_TARGET_LIMIT", 100)
+    """Maximum stays to publish (0 means unlimited / all stays)."""
+    return get_env_int("STAYS_TARGET_LIMIT", 0)
+
+
+def get_stays_max_bortle() -> int:
+    """Maximum Bortle class to include during collection (9 = all classes 1..9)."""
+    return max(1, min(9, get_env_int("STAYS_MAX_BORTLE", 9)))
+
+
+def get_stays_area_codes() -> list[int]:
+    """Optional comma-separated TourAPI areaCode filter; empty list means all nationwide areas."""
+    raw = get_env("STAYS_AREA_CODES", "")
+    if not raw:
+        return []
+    codes: list[int] = []
+    for part in raw.split(","):
+        cleaned = part.strip()
+        if cleaned.isdigit():
+            codes.append(int(cleaned))
+    return codes
+
+
+def get_naver_map_app_name() -> str:
+    return get_env("NAVER_MAP_APP_NAME", "com.starlightstay")
 
 
 # Staging
